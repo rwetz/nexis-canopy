@@ -44,6 +44,10 @@ Not released yet.
 
 ### From source
 
+This needs a checkout of [nexis-design](https://github.com/rwetz/nexis-design)
+next to this folder, with its canvas component. That part is not published yet,
+so for now Canopy only builds on the author's machine.
+
 ```bash
 pnpm install
 pnpm tauri dev

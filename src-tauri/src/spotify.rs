@@ -25,13 +25,22 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+#[path = "player.rs"]
+mod player;
+#[path = "shelf.rs"]
+mod shelf;
+pub use shelf::{Album, Playlist, Shelf, Show};
+
 use crate::genres::{GenreBook, Genres, Who};
 
-const SCOPE: &str = "user-top-read user-read-recently-played user-read-currently-playing playlist-modify-private";
+const SCOPE: &str = "user-top-read user-read-recently-played user-read-currently-playing playlist-modify-private \
+    user-read-playback-state user-modify-playback-state user-library-read user-library-modify user-follow-read user-follow-modify playlist-read-private ugc-image-upload";
 /// What "now playing" and "last played" need. Older sign-ins do not have it.
 const LIVE: [&str; 2] = ["user-read-recently-played", "user-read-currently-playing"];
 /// What making a playlist needs.
 const PLAYLISTS: &str = "playlist-modify-private";
+/// Pages of saved songs, 50 each. A bigger library is cut off at its oldest end.
+const SHELF_PAGES: usize = 60;
 const SIGN_IN_LIMIT: Duration = Duration::from_secs(5 * 60);
 const LIBRARY_LIFE: Duration = Duration::from_secs(60 * 60);
 const PAGE: usize = 50;
@@ -132,9 +141,13 @@ impl Account {
     fn may(&self, scope: &str) -> bool {
         self.scope.split(' ').any(|have| have == scope)
     }
+    /// Everything this version asks for: controls, the library, covers.
+    fn full(&self) -> bool {
+        SCOPE.split_whitespace().all(|s| self.may(s))
+    }
     fn connection(self) -> Connection {
         let (live, playlists) = (LIVE.iter().all(|s| self.may(s)), self.may(PLAYLISTS));
-        Connection::Connected { live, playlists, name: self.name, client_id: self.client_id }
+        Connection::Connected { live, playlists, full: self.full(), name: self.name, client_id: self.client_id }
     }
 }
 
@@ -153,6 +166,8 @@ pub enum Connection {
         live: bool,
         /// May make private playlists.
         playlists: bool,
+        /// May control playback, read and change the library, and read playlists.
+        full: bool,
         client_id: String,
     },
     /// Signed out by Spotify. The client ID is kept so signing in again is one click.
@@ -184,6 +199,8 @@ pub struct Track {
     pub album: String,
     pub image: Option<String>,
     pub url: String,
+    /// When it came out.
+    pub year: Option<u16>,
 }
 
 /// What Spotify is doing right now.
@@ -198,8 +215,9 @@ pub struct Playing {
     /// Name and artists of a local file.
     pub title: Option<String>,
     pub by: Option<String>,
-    /// Milliseconds until the song ends.
-    pub left: Option<u64>,
+    /// How far in it is and how long it is, in milliseconds.
+    pub at: Option<u64>,
+    pub length: Option<u64>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -211,6 +229,8 @@ pub struct Profile {
 #[derive(Serialize, Clone, Debug)]
 pub struct Made {
     pub url: String,
+    /// False when a cover was sent and Spotify did not take it.
+    pub covered: bool,
 }
 
 /// What Wikipedia says about a genre.
@@ -239,6 +259,8 @@ pub struct GenreStep {
 enum Fail {
     Expired,
     Refused,
+    /// Nothing is open that could play.
+    NoDevice,
     Say(String),
 }
 
@@ -247,6 +269,7 @@ impl From<Fail> for String {
         match f {
             Fail::Expired => "Spotify has signed Canopy out. Connect again in Settings.".into(),
             Fail::Refused => "Spotify refused this account. The app's owner needs Premium, and your account must be listed under User Management in the Spotify dashboard.".into(),
+            Fail::NoDevice => "Open Spotify on a device first, then try again.".into(),
             Fail::Say(s) => s,
         }
     }
@@ -258,13 +281,27 @@ impl From<String> for Fail {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct Found {
     id: String,
     name: String,
     image: Option<String>,
 }
 type Names = Vec<Found>;
+
+fn found(a: &Value) -> Option<Found> {
+    Some(Found { id: a["id"].as_str()?.into(), name: a["name"].as_str()?.into(), image: picture(&a["images"]) })
+}
+
+/// What a request carries.
+enum Body<'a> {
+    Get,
+    Post(Value),
+    Put(Value),
+    /// A picture, as base64.
+    Jpeg(&'a str),
+    Delete,
+}
 
 #[derive(Default)]
 struct Session {
@@ -275,6 +312,7 @@ struct Session {
     artists: HashMap<String, (Instant, Names)>,
     tracks: HashMap<String, (Instant, Vec<Track>)>,
     profile: Option<Profile>,
+    shelf: Option<(Instant, Shelf)>,
     /// Out of quota: do not ask Spotify again before this.
     blocked_until: Option<Instant>,
 }
@@ -412,7 +450,7 @@ impl Spotify {
 
     /// The most played artists, with every genre Wikidata has for them.
     pub fn library(&self, range: &str) -> Result<Library, String> {
-        let (account, names) = self.top_artists(range)?;
+        let (account, names) = self.artists_of(range)?;
         // Without Wikidata the tree still shows; `more_genres` tries again.
         let _ = self.genres.ask_wikidata(&self.http, &self.hosts, &ids(&names), &|| self.still(account));
         let artists: Vec<Artist> = names
@@ -432,7 +470,7 @@ impl Spotify {
     /// Look up a little more. The window calls this until `waiting` is 0, so
     /// closing the tree or changing the range stops the work by itself.
     pub fn more_genres(&self, range: &str) -> Result<GenreStep, String> {
-        let (account, names) = self.top_artists(range)?;
+        let (account, names) = self.artists_of(range)?;
         let all = ids(&names);
         let who: Vec<Who> = names.iter().map(|a| Who { id: a.id.clone(), name: a.name.clone() }).collect();
         let found = self.genres.step(&self.http, &self.hosts, &who, &|id| self.partners(id), &|| self.still(account))?;
@@ -493,7 +531,8 @@ impl Spotify {
             kind: kind.into(),
             title: local(item["name"].as_str().map(str::to_owned)),
             by: local(Some(by.join(", "))),
-            left: item["duration_ms"].as_u64().zip(now["progress_ms"].as_u64()).map(|(all, at)| all.saturating_sub(at)),
+            at: now["progress_ms"].as_u64(),
+            length: item["duration_ms"].as_u64(),
             track: song,
         }))
     }
@@ -517,24 +556,26 @@ impl Spotify {
     }
 
     /// Make a private playlist and put the tracks in it.
-    pub fn create_playlist(&self, name: &str, tracks: &[String]) -> Result<Made, String> {
+    pub fn create_playlist(&self, name: &str, tracks: &[String], cover: Option<&str>) -> Result<Made, String> {
         let name = name.trim();
-        if name.is_empty() || tracks.is_empty() || !tracks.iter().all(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric())) {
+        if name.is_empty() || tracks.is_empty() || !tracks.iter().all(|t| plain(t)) {
             return Err("A playlist needs a name and at least one song.".into());
         }
         if !self.account()?.is_some_and(|a| a.may(PLAYLISTS)) {
             return Err("Sign in to Spotify once more to let Canopy make playlists.".into());
         }
         let made = self.signed_in(|token| {
-            self.ask(&format!("{}/me/playlists", self.hosts.api), token, Some(&json!({ "name": name, "public": false, "description": "Made with Canopy" })))
+            self.ask(&format!("{}/me/playlists", self.hosts.api), token, &Body::Post(json!({ "name": name, "public": false, "description": "Made with Canopy" })))
         })?;
-        let id = made["id"].as_str().filter(|id| id.bytes().all(|b| b.is_ascii_alphanumeric())).ok_or("Spotify did not say which playlist it made.")?;
+        let id = made["id"].as_str().filter(|id| plain(id)).ok_or("Spotify did not say which playlist it made.")?;
         for some in tracks.chunks(100) {
             let uris: Vec<String> = some.iter().map(|t| format!("spotify:track:{t}")).collect();
-            self.signed_in(|token| self.ask(&format!("{}/playlists/{id}/items", self.hosts.api), token, Some(&json!({ "uris": uris }))))
+            self.signed_in(|token| self.ask(&format!("{}/playlists/{id}/items", self.hosts.api), token, &Body::Post(json!({ "uris": uris }))))
                 .map_err(|e| format!("The playlist is in your Spotify, but not all songs were added. {}", String::from(e)))?;
         }
-        Ok(Made { url: format!("https://open.spotify.com/playlist/{id}") })
+        // The songs are what matters: a cover that did not arrive is only said.
+        let covered = cover.is_none_or(|c| self.signed_in(|token| self.ask(&format!("{}/playlists/{id}/images", self.hosts.api), token, &Body::Jpeg(c))).is_ok());
+        Ok(Made { url: format!("https://open.spotify.com/playlist/{id}"), covered })
     }
 
     /// The last songs played, newest first. Not kept.
@@ -568,39 +609,49 @@ impl Spotify {
         lock(&self.session).account == account
     }
 
-    fn top_artists(&self, range: &str) -> Result<(u64, Names), String> {
-        check_range(range)?;
+    /// The artists of a source, most important first: a time range, "saved",
+    /// "forgotten" or "playlist:" and an ID. Kept in memory for a while.
+    fn artists_of(&self, source: &str) -> Result<(u64, Names), String> {
         let account = {
             let session = lock(&self.session);
-            if let Some((at, names)) = session.artists.get(range) {
+            if let Some((at, names)) = session.artists.get(source) {
                 if at.elapsed() < LIBRARY_LIFE {
                     return Ok((session.account, names.clone()));
                 }
             }
             session.account
         };
+        let names = match source.strip_prefix("playlist:") {
+            Some(id) => self.artists_in_playlist(id)?,
+            None if source == "saved" => self.saved_artists()?,
+            None if source == "forgotten" => self.forgotten_artists()?,
+            None => self.top_artists(source)?,
+        };
+        let mut session = lock(&self.session);
+        if session.account != account {
+            return Err("The Spotify connection changed. Try again.".into());
+        }
+        session.artists.insert(source.into(), (Instant::now(), names.clone()));
+        Ok((account, names))
+    }
+
+    fn top_artists(&self, range: &str) -> Result<Names, String> {
+        check_range(range)?;
         let mut names = Names::new();
         while names.len() < MOST_ARTISTS {
             let url = format!("{}/me/top/artists?time_range={range}&limit={PAGE}&offset={}", self.hosts.api, names.len());
             let page = self.get_signed_in(&url)?;
             let items = page["items"].as_array().cloned().unwrap_or_default();
-            for a in &items {
-                if let (Some(id), Some(name)) = (a["id"].as_str(), a["name"].as_str()) {
-                    if !names.iter().any(|have| have.id == id) {
-                        names.push(Found { id: id.into(), name: name.into(), image: picture(&a["images"]) });
-                    }
+            for a in items.iter().filter_map(found) {
+                if !names.iter().any(|have| have.id == a.id) {
+                    names.push(a);
                 }
             }
             if items.len() < PAGE || names.len() % PAGE != 0 {
                 break;
             }
         }
-        let mut session = lock(&self.session);
-        if session.account != account {
-            return Err("The Spotify connection changed. Try again.".into());
-        }
-        session.artists.insert(range.into(), (Instant::now(), names.clone()));
-        Ok((account, names))
+        Ok(names)
     }
 
     fn get_signed_in(&self, url: &str) -> Result<Value, Fail> {
@@ -712,26 +763,33 @@ impl Spotify {
     }
 
     fn get(&self, url: &str, token: &str) -> Result<Value, Fail> {
-        self.ask(url, token, None)
+        self.ask(url, token, &Body::Get)
     }
 
-    /// A GET, or a POST when there is a `body`.
-    fn ask(&self, url: &str, token: &str, body: Option<&Value>) -> Result<Value, Fail> {
+    fn ask(&self, url: &str, token: &str, body: &Body) -> Result<Value, Fail> {
         for tries_left in (0..3).rev() {
             let auth = format!("Bearer {token}");
+            let json = |v: &Value| if v.is_null() { String::new() } else { v.to_string() };
             let sent = match body {
-                None => self.http.get(url).header("Authorization", auth).call(),
-                Some(body) => self.http.post(url).header("Authorization", auth).content_type("application/json").send(body.to_string()),
+                Body::Get => self.http.get(url).header("Authorization", auth).call(),
+                Body::Delete => self.http.delete(url).header("Authorization", auth).call(),
+                Body::Post(v) => self.http.post(url).header("Authorization", auth).content_type("application/json").send(json(v)),
+                Body::Put(v) => self.http.put(url).header("Authorization", auth).content_type("application/json").send(json(v)),
+                Body::Jpeg(data) => self.http.put(url).header("Authorization", auth).content_type("image/jpeg").send(*data),
             };
             let mut res = sent.map_err(|_| offline())?;
             let wait = res.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
             let status = res.status().as_u16();
+            let reads = matches!(body, Body::Get);
             let body: Value = res.body_mut().read_json().unwrap_or(Value::Null);
             match status {
-                200 | 201 if !body.is_null() => return Ok(body),
+                // a change is answered with nothing much, or with nothing at all
+                200..=202 if !reads || !body.is_null() => return Ok(body),
                 204 => return Ok(Value::Null), // nothing is playing
                 401 => return Err(Fail::Expired),
+                403 if body["error"]["reason"] == "PREMIUM_REQUIRED" => return Err(Fail::Say("Spotify only lets apps control playback with Premium.".into())),
                 403 => return Err(Fail::Refused),
+                404 if body["error"]["reason"] == "NO_ACTIVE_DEVICE" => return Err(Fail::NoDevice),
                 429 if body["error"]["reason"] == "QUOTA_EXCEEDED" => {
                     let left = Duration::from_secs(wait.unwrap_or(3600).min(7 * 24 * 3600));
                     lock(&self.session).blocked_until = Some(Instant::now() + left);
@@ -789,6 +847,16 @@ fn picture(images: &Value) -> Option<String> {
     best["url"].as_str().map(str::to_owned)
 }
 
+/// "1997-05-21", "1997-05" and "1997" are all 1997.
+fn year(date: &Value) -> Option<u16> {
+    date.as_str()?.get(..4)?.parse().ok()
+}
+
+/// An ID that is safe to put in an address.
+fn plain(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
 /// `None` for podcasts, adverts and files of the listener's own.
 fn track(t: &Value) -> Option<Track> {
     let id = t["id"].as_str()?;
@@ -801,6 +869,7 @@ fn track(t: &Value) -> Option<Track> {
         album: t["album"]["name"].as_str().unwrap_or_default().into(),
         image: picture(&t["album"]["images"]),
         url: format!("https://open.spotify.com/track/{id}"),
+        year: year(&t["album"]["release_date"]),
     })
 }
 

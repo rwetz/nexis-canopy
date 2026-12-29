@@ -114,8 +114,15 @@ fn saved(refresh: &str) -> Memory {
     m
 }
 
+/// Signed in with everything this version asks for.
+fn allowed() -> Memory {
+    let m = Memory::default();
+    m.save(format!(r#"{{"client_id":"{CLIENT}","name":"Test","refresh_token":"refresh0","scope":"{SCOPE}"}}"#).as_bytes()).unwrap();
+    m
+}
+
 fn connected() -> Connection {
-    Connection::Connected { name: Some("Test".into()), live: true, playlists: true, client_id: CLIENT.into() }
+    Connection::Connected { name: Some("Test".into()), live: true, playlists: true, full: true, client_id: CLIENT.into() }
 }
 
 #[test]
@@ -229,7 +236,7 @@ fn reads_what_is_playing_and_explains_a_genre() {
     });
     let s = app(&base, &saved("refresh0"), None);
     let first = s.now_playing().unwrap().unwrap();
-    assert_eq!((first.on, first.kind.as_str(), first.left), (true, "track", Some(4000)));
+    assert_eq!((first.on, first.kind.as_str(), first.at, first.length), (true, "track", Some(1000), Some(5000)));
     let now = first.track.unwrap();
     assert_eq!((now.name.as_str(), now.image.as_deref()), ("Song", Some("mid")));
     let own = s.now_playing().unwrap().unwrap();
@@ -288,14 +295,77 @@ fn makes_a_private_playlist_only_when_allowed() {
     });
     let songs = ["t1".to_string(), "t2".into()];
     // a sign-in from before playlists existed: nothing is sent
-    assert!(app(&base, &saved("refresh0"), None).create_playlist("Dub", &songs).unwrap_err().contains("once more"));
+    assert!(app(&base, &saved("refresh0"), None).create_playlist("Dub", &songs, None).unwrap_err().contains("once more"));
     assert!(lock(&log).is_empty());
 
-    let vault = saved("refresh0");
-    vault.save(format!(r#"{{"client_id":"{CLIENT}","name":"Test","refresh_token":"refresh0","scope":"{SCOPE}"}}"#).as_bytes()).unwrap();
+    let vault = allowed();
     let s = app(&base, &vault, None);
-    assert_eq!(s.create_playlist(" Dub ", &songs).unwrap().url, "https://open.spotify.com/playlist/p1");
+    // the server does not take covers: the playlist is made all the same
+    let made = s.create_playlist(" Dub ", &songs, Some("aGk=")).unwrap();
+    assert_eq!((made.url.as_str(), made.covered), ("https://open.spotify.com/playlist/p1", false));
     let sent = lock(&log).clone();
     assert!(sent.iter().any(|r| r.contains(r#""name":"Dub""#) && r.contains(r#""public":false"#)));
     assert!(sent.iter().any(|r| r.contains(r#"["spotify:track:t1","spotify:track:t2"]"#)));
+}
+
+#[test]
+fn controls_playback_on_whatever_device_is_open() {
+    let (base, log) = serve(|r| match r {
+        _ if r.contains("/api/token") => token(1),
+        _ if r.contains("/me/player/devices") => ok(r#"{"devices":[{"id":"phone","type":"Smartphone"},{"id":"pc","type":"Computer"}]}"#),
+        _ if r.contains("/me/player/previous") => (403, "", r#"{"error":{"status":403,"reason":"UNKNOWN"}}"#.into()),
+        _ if r.contains("device_id=pc") || r.contains("/pause") || r.contains("/seek") => (204, "", String::new()),
+        _ if r.contains("/me/player/") => (404, "", r#"{"error":{"status":404,"reason":"NO_ACTIVE_DEVICE"}}"#.into()),
+        _ => (404, "", "{}".into()),
+    });
+    assert!(app(&base, &saved("refresh0"), None).control("pause", None).unwrap_err().contains("once more"));
+    assert!(lock(&log).is_empty());
+
+    let s = app(&base, &allowed(), None);
+    s.control("pause", None).unwrap();
+    s.control("seek", Some(9000)).unwrap();
+    s.play_tracks(&["t1".into(), "t2".into()]).unwrap();
+    assert_eq!(s.queue_tracks(&["t3".into()]).unwrap(), 1);
+    assert!(s.control("previous", None).unwrap_err().contains("right now"));
+    assert!(s.play_tracks(&["t1&x=".into()]).is_err());
+    let sent = lock(&log).clone();
+    for want in ["PUT /me/player/pause ", "PUT /me/player/seek?position_ms=9000 ", "PUT /me/player/play?device_id=pc ", "POST /me/player/queue?uri=spotify:track:t3&device_id=pc "] {
+        assert!(sent.iter().any(|r| r.starts_with(want)), "{want}");
+    }
+}
+
+#[test]
+fn grows_trees_from_the_shelf_and_from_playlists() {
+    let song = |id: &str, by: &str| format!(r#"{{"id":"{id}","name":"Song","artists":[{{"id":"{by}","name":"{by}"}}],"album":{{"name":"Album","release_date":"1997-05"}}}}"#);
+    let (one, two, three) = (song("t1", "a1"), song("t2", "a2"), song("t3", "a2"));
+    let (base, log) = serve(move |r| match r {
+        _ if r.contains("/api/token") => token(1),
+        _ if r.starts_with("GET /me ") => ok(r#"{"id":"me"}"#),
+        _ if r.contains("/me/top/artists") => ok(r#"{"items":[{"id":"a1","name":"Played"}]}"#),
+        _ if r.contains("/me/tracks") => ok(&format!(
+            r#"{{"total":3,"items":[{{"added_at":"2021-03-09T00:00:00Z","track":{one}}},{{"added_at":"2020-01-01T00:00:00Z","track":{two}}},{{"added_at":"2019-01-01T00:00:00Z","track":{three}}}]}}"#
+        )),
+        _ if r.contains("/me/following") => ok(r#"{"artists":{"items":[{"id":"a3","name":"Followed"}],"cursors":{"after":null}}}"#),
+        _ if r.contains("/me/playlists") => ok(r#"{"items":[{"id":"p1","name":"Mine","owner":{"id":"me"},"items":{"total":1}},{"id":"p2","name":"Theirs","owner":{"id":"you"}}]}"#),
+        _ if r.contains("/playlists/p1/items") => ok(&format!(r#"{{"items":[{{"item":{two}}}]}}"#)),
+        _ if r.contains("/me/library/contains") => ok("[true,false]"),
+        _ if r.contains(" /me/library?") => (200, "", String::new()),
+        _ => (404, "", "{}".into()),
+    });
+    let s = app(&base, &allowed(), None);
+    let who = |source: &str| s.library(source).unwrap().artists.into_iter().map(|a| a.id).collect::<Vec<_>>();
+    assert_eq!(who("saved"), ["a2", "a1", "a3"]);
+    assert_eq!(who("forgotten"), ["a2", "a3"]);
+    assert_eq!(who("playlist:p1"), ["a2"]);
+    assert_eq!(s.playlists().unwrap().iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Mine"]);
+    let shelf = s.shelf().unwrap();
+    assert_eq!((shelf.songs[0].added.as_str(), shelf.songs[0].track.year, shelf.cut), ("2021-03-09", Some(1997), 0));
+
+    assert_eq!(s.is_kept(&["spotify:artist:a1".into(), "spotify:track:t1".into()]).unwrap(), [true, false]);
+    s.keep("spotify:artist:a1", true).unwrap();
+    s.keep("spotify:track:t1", false).unwrap();
+    assert!(s.keep("spotify:playlist:p1", true).is_err());
+    let sent = lock(&log).clone();
+    assert!(sent.iter().any(|r| r.starts_with("PUT /me/library?uris=spotify:artist:a1 ")));
+    assert!(sent.iter().any(|r| r.starts_with("DELETE /me/library?uris=spotify:track:t1 ")));
 }

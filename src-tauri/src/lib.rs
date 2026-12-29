@@ -63,6 +63,16 @@ pub fn run() {
             commands::about_genre,
             commands::profile,
             commands::create_playlist,
+            commands::control,
+            commands::play_tracks,
+            commands::queue_tracks,
+            commands::up_next,
+            commands::load_shelf,
+            commands::load_playlists,
+            commands::load_albums,
+            commands::load_shows,
+            commands::is_kept,
+            commands::keep,
             commands::listen,
             commands::stop_listening
         ])

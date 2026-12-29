@@ -11,7 +11,7 @@ use tauri::{ipc::Channel, State};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::sound::{Levels, Listener};
-use crate::spotify::{About, Connection, GenreStep, Library, Made, Playing, Profile, Spotify, Track};
+use crate::spotify::{About, Album, Connection, GenreStep, Library, Made, Playing, Playlist, Profile, Shelf, Show, Spotify, Track};
 
 #[derive(Serialize)]
 pub struct AppInfo {
@@ -95,8 +95,58 @@ pub async fn profile(spotify: App<'_>) -> Result<Profile, String> {
 }
 
 #[tauri::command]
-pub async fn create_playlist(spotify: App<'_>, name: String, tracks: Vec<String>) -> Result<Made, String> {
-    work(spotify, move |s| s.create_playlist(&name, &tracks)).await
+pub async fn create_playlist(spotify: App<'_>, name: String, tracks: Vec<String>, cover: Option<String>) -> Result<Made, String> {
+    work(spotify, move |s| s.create_playlist(&name, &tracks, cover.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn control(spotify: App<'_>, action: String, at: Option<u64>) -> Result<(), String> {
+    work(spotify, move |s| s.control(&action, at)).await
+}
+
+#[tauri::command]
+pub async fn play_tracks(spotify: App<'_>, tracks: Vec<String>) -> Result<(), String> {
+    work(spotify, move |s| s.play_tracks(&tracks)).await
+}
+
+#[tauri::command]
+pub async fn queue_tracks(spotify: App<'_>, tracks: Vec<String>) -> Result<usize, String> {
+    work(spotify, move |s| s.queue_tracks(&tracks)).await
+}
+
+#[tauri::command]
+pub async fn up_next(spotify: App<'_>) -> Result<Vec<Track>, String> {
+    work(spotify, |s| s.up_next()).await
+}
+
+#[tauri::command]
+pub async fn load_shelf(spotify: App<'_>) -> Result<Shelf, String> {
+    work(spotify, |s| s.shelf()).await
+}
+
+#[tauri::command]
+pub async fn load_playlists(spotify: App<'_>) -> Result<Vec<Playlist>, String> {
+    work(spotify, |s| s.playlists()).await
+}
+
+#[tauri::command]
+pub async fn load_albums(spotify: App<'_>, artist: String) -> Result<Vec<Album>, String> {
+    work(spotify, move |s| s.albums(&artist)).await
+}
+
+#[tauri::command]
+pub async fn load_shows(spotify: App<'_>) -> Result<Vec<Show>, String> {
+    work(spotify, |s| s.shows()).await
+}
+
+#[tauri::command]
+pub async fn is_kept(spotify: App<'_>, uris: Vec<String>) -> Result<Vec<bool>, String> {
+    work(spotify, move |s| s.is_kept(&uris)).await
+}
+
+#[tauri::command]
+pub async fn keep(spotify: App<'_>, uri: String, on: bool) -> Result<(), String> {
+    work(spotify, move |s| s.keep(&uri, on)).await
 }
 
 /// Stream how loud the computer is, in bands from low to high.

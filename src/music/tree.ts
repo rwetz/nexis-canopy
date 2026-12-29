@@ -32,7 +32,7 @@ export const titleCase = (s: string) =>
   s
     .replace(/(?<!dance) music$/, "")
     .replace(/(^|[\s/(&])([a-z])/g, (_, before: string, c: string) => before + c.toUpperCase())
-    .replace(/\b(Uk|Us|Edm|Idm|Dj)\b/g, (w) => w.toUpperCase());
+    .replace(/\b(Uk|Us|Edm|Idm|Dj|Dmv)\b/g, (w) => w.toUpperCase());
 
 /** Genres better known here by another name than the one Wikipedia uses. */
 const LABELS: Record<string, string> = { "hip-hop production": "Producers" };

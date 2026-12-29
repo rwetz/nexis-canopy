@@ -80,10 +80,10 @@ describe("buildTree", () => {
   });
 
   it("leaves everybody where they are when more genres arrive", () => {
-    const x = artist("X", "shoegaze", "jazz rap");
+    const x = artist("X", "shoegaze", "indie rock");
     const first = build(x, artist("A", "shoegaze"));
-    const more = [x, artist("A", "shoegaze"), ...["B", "C", "D", "E"].map((n) => artist(n, "jazz rap"))];
-    expect(parentLabel(build(...more), "artist:X")).toBe("Jazz Rap"); // from scratch it would sit here
+    const more = [x, artist("A", "shoegaze"), ...["B", "C", "D", "E"].map((n) => artist(n, "indie rock"))];
+    expect(parentLabel(build(...more), "artist:X")).toBe("Indie Rock"); // from scratch it would sit here
     expect(parentLabel(buildTree(more, taxonomy, families, { before: first }), "artist:X")).toBe("Shoegaze");
   });
 
@@ -101,6 +101,22 @@ describe("buildTree", () => {
     const top = t.nodes.get(ROOT)!.children.reduce((s, id) => s + t.nodes.get(id)!.share, 0);
     expect(top).toBeCloseTo(1, 6);
     expect(lineage(t, "genre:shoegaze")).toEqual(new Set(["genre:shoegaze", "genre:alternative rock", "family:rock", ROOT, "artist:A"]));
+  });
+});
+
+describe("placing", () => {
+  it("goes by how well a genre fits the artist, not by what the listener plays most", () => {
+    const rappers = ["B", "C", "D", "E"].map((n) => artist(n, "hip-hop"));
+    const singer = { ...artist("A", "contemporary r&b", "hip-hop", "pop"), votes: [1, 0.3, 0.2] };
+    expect(parentLabel(build(...rappers, singer), "artist:A")).toBe("Contemporary R&B");
+  });
+
+  it("guesses an untagged artist from the company they keep, helped by where they are from", () => {
+    const drill: Taxonomy = { ...taxonomy, "trap music": ["hip-hop"], drill: ["trap music"], "uk drill": ["drill"] };
+    const near = [["trap"], ["trap"], ["trap", "jazz"], ["hip hop"], ["uk drill"]];
+    const t = (area: string | null) => buildTree([{ ...artist("A"), near, area }], drill, families);
+    expect(t(null).nodes.get("artist:A")).toMatchObject({ parent: "genre:trap music", guessed: true });
+    expect(t("uk").nodes.get("artist:A")!.parent).toBe("genre:drill");
   });
 });
 

@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::genres::GenreBook;
+use crate::genres::{GenreBook, Genres, Who};
 
 const SCOPE: &str = "user-top-read user-read-recently-played user-read-currently-playing playlist-modify-private";
 /// What "now playing" and "last played" need. Older sign-ins do not have it.
@@ -43,6 +43,7 @@ pub struct Hosts {
     pub api: String,
     pub wikidata: String,
     pub musicbrainz: String,
+    pub listenbrainz: String,
     pub wikipedia: String,
     /// MusicBrainz allows one request a second.
     pub musicbrainz_pace: Duration,
@@ -55,6 +56,7 @@ impl Default for Hosts {
             api: "https://api.spotify.com/v1".into(),
             wikidata: "https://query.wikidata.org/sparql".into(),
             musicbrainz: "https://musicbrainz.org/ws/2".into(),
+            listenbrainz: "https://labs.api.listenbrainz.org".into(),
             wikipedia: "https://en.wikipedia.org/api/rest_v1/page/summary".into(),
             musicbrainz_pace: Duration::from_millis(1100),
         }
@@ -164,7 +166,8 @@ pub enum Connection {
 pub struct Artist {
     pub id: String,
     pub name: String,
-    pub genres: Vec<String>,
+    #[serde(flatten)]
+    pub known: Genres,
     pub url: String,
     pub image: Option<String>,
     /// Their genres have not been looked up everywhere yet.
@@ -228,7 +231,7 @@ pub struct Library {
 
 #[derive(Serialize, Debug)]
 pub struct GenreStep {
-    pub genres: HashMap<String, Vec<String>>,
+    pub genres: HashMap<String, Genres>,
     pub waiting: usize,
 }
 
@@ -415,7 +418,7 @@ impl Spotify {
         let artists: Vec<Artist> = names
             .iter()
             .map(|a| Artist {
-                genres: self.genres.of(&a.id),
+                known: self.genres.of(&a.id),
                 looking: self.genres.looking(&a.id),
                 url: format!("https://open.spotify.com/artist/{}", a.id),
                 id: a.id.clone(),
@@ -431,8 +434,23 @@ impl Spotify {
     pub fn more_genres(&self, range: &str) -> Result<GenreStep, String> {
         let (account, names) = self.top_artists(range)?;
         let all = ids(&names);
-        let found = self.genres.step(&self.http, &self.hosts, &all, &|| self.still(account))?;
+        let who: Vec<Who> = names.iter().map(|a| Who { id: a.id.clone(), name: a.name.clone() }).collect();
+        let found = self.genres.step(&self.http, &self.hosts, &who, &|id| self.partners(id), &|| self.still(account))?;
         Ok(GenreStep { genres: found, waiting: self.genres.waiting(&all) })
+    }
+
+    /// Everybody credited on an artist's singles and on the releases they appear
+    /// on. Only a help for finding a genre, so a failure is an empty answer.
+    fn partners(&self, id: &str) -> Vec<String> {
+        let url = format!("{}/artists/{id}/albums?include_groups=single,appears_on&limit=10", self.hosts.api);
+        let page = self.get_signed_in(&url).unwrap_or(Value::Null);
+        let mut out: Vec<String> = Vec::new();
+        for a in page["items"].as_array().into_iter().flatten().flat_map(|r| r["artists"].as_array().into_iter().flatten()) {
+            if let Some(other) = a["id"].as_str().filter(|o| *o != id && !out.iter().any(|have| have == o)) {
+                out.push(other.into());
+            }
+        }
+        out
     }
 
     /// The most played tracks, in memory only like the artists.

@@ -79,6 +79,7 @@ fn app(base: &str, vault: &Memory, file: Option<PathBuf>) -> Spotify {
         api: base.into(),
         wikidata: format!("{base}/sparql"),
         musicbrainz: format!("{base}/mb"),
+        listenbrainz: format!("{base}/lb"),
         wikipedia: format!("{base}/wiki"),
         musicbrainz_pace: Duration::ZERO,
     };
@@ -126,6 +127,7 @@ fn signs_in_fills_the_tree_and_forgets_it_all() {
         _ if r.contains("/me/top/artists") => {
             ok(r#"{"items":[{"id":"a1","name":"Known"},{"id":"a2","name":"Small"},{"id":"a3","name":"Untagged"},{"id":"a4","name":"Nobody"}]}"#)
         }
+        _ if r.contains("/sparql") && r.contains("P434") => ok(r#"{"results":{"bindings":[]}}"#),
         _ if r.contains("/sparql") => ok(r#"{"results":{"bindings":[{"id":{"value":"a1"},"l":{"value":"popular music"}}]}}"#),
         // MusicBrainz is mostly busy
         _ if r.contains("/mb/") && busy.fetch_add(1, Ordering::SeqCst) % 5 != 4 => (503, "", "{}".into()),
@@ -133,6 +135,12 @@ fn signs_in_fills_the_tree_and_forgets_it_all() {
             let link = |n: u8| format!(r#"{{"resource":"https://open.spotify.com/artist/a{n}","relations":[{{"artist":{{"id":"mb{n}"}}}}]}}"#);
             ok(&format!(r#"{{"urls":[{},{},{}]}}"#, link(1), link(2), link(3)))
         }
+        _ if r.contains("/mb/artist?query=artist%3A%22Nobody%22") => {
+            ok(r#"{"artists":[{"id":"mb4","name":"nobody","begin-area":{"name":"Chicago"}},{"id":"mb9","name":"Nobody Else"}]}"#)
+        }
+        _ if r.contains("/lb/similar-artists") && r.contains("mb4") => ok(r#"[{"artist_mbid":"mb4"},{"artist_mbid":"mb2"}]"#),
+        _ if r.contains("/artists/a4/albums") => ok(r#"{"items":[{"artists":[{"id":"a4"},{"id":"a1"}]},{"artists":[{"id":"a1"}]}]}"#),
+        _ if r.contains("/mb/artist?query=arid") && !r.contains("mb1") => ok(r#"{"artists":[{"id":"mb2","tags":[{"name":"drill","count":3}]}]}"#),
         _ if r.contains("/mb/artist?query=") => ok(
             r#"{"artists":[{"id":"mb1","tags":[{"name":"Britpop","count":2}]},{"id":"mb2","tags":[{"name":"stray","count":1},{"name":"hip hop","count":9},{"name":"no","count":0}]},{"id":"mb3"}]}"#,
         ),
@@ -147,13 +155,23 @@ fn signs_in_fills_the_tree_and_forgets_it_all() {
 
     let library = s.library("short_term").unwrap();
     assert_eq!(library.waiting, 4);
-    // one batch settles everybody but the artist without tags
+    // one batch settles everybody but the two without tags
     let step = s.more_genres("short_term").unwrap();
-    assert_eq!(step.genres["a1"], ["popular music", "britpop"]);
-    assert_eq!(step.genres["a2"], ["hip hop"]);
-    assert_eq!(step.waiting, 1);
+    assert_eq!(step.genres["a1"].genres, ["popular music", "britpop"]);
+    assert_eq!(step.genres["a2"].genres, ["hip hop", "stray"]);
+    assert!(step.genres["a2"].votes[1] < 0.2);
+    assert_eq!(step.waiting, 2);
     let step = s.more_genres("short_term").unwrap();
-    assert_eq!((step.genres["a3"].clone(), step.waiting), (vec!["dub".to_string(), "ska".into()], 0));
+    assert_eq!((step.genres["a3"].genres.clone(), step.waiting), (vec!["dub".to_string(), "ska".into()], 1));
+    // nobody tagged the last one: found by name, then judged by the company they keep
+    let last = loop {
+        let step = s.more_genres("short_term").unwrap();
+        if step.waiting == 0 {
+            break step.genres["a4"].clone();
+        }
+    };
+    assert_eq!((last.genres.len(), last.area.as_deref()), (0, Some("chicago")));
+    assert_eq!(last.near, [vec!["drill".to_string()], vec!["popular music".into(), "britpop".into()]]);
 
     // a restart: still signed in, and nothing is looked up twice
     let asked = || lock(&log).iter().filter(|r| r.contains("/sparql") || r.contains("/mb/")).count();
@@ -161,7 +179,8 @@ fn signs_in_fills_the_tree_and_forgets_it_all() {
     let again = app(&base, &vault, Some(file.clone()));
     assert_eq!(again.connection().unwrap(), connected());
     let all: Vec<String> = ["a1", "a2", "a3", "a4"].map(String::from).into();
-    again.genres.step(&again.http, &again.hosts, &all, &|| true).unwrap();
+    let who: Vec<Who> = all.iter().map(|id| Who { id: id.clone(), name: "x".into() }).collect();
+    again.genres.step(&again.http, &again.hosts, &who, &|_| vec![], &|| true).unwrap();
     assert_eq!((again.genres.waiting(&all), asked()), (0, before));
 
     s.disconnect().unwrap();

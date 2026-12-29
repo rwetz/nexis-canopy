@@ -12,7 +12,7 @@ import { Button, cn, GlassPanel, Spinner, toast, useReducedMotion } from "@nexis
 import { loadLibrary, moreGenres } from "./backend";
 import { BOUNCE } from "./bounce";
 import { type Frame, growthFilm } from "./music/seasons";
-import type { Artist, TimeRange } from "./music/types";
+import type { Artist, Genres, TimeRange } from "./music/types";
 
 const SEASONS: { range: TimeRange; label: string }[] = [
   { range: "long_term", label: "The past year" },
@@ -27,7 +27,7 @@ async function gather(wanted: () => boolean): Promise<Artist[][]> {
   const out: Artist[][] = [];
   for (const { range } of SEASONS) {
     const library = await loadLibrary(range);
-    const found: Record<string, string[]> = {};
+    const found: Record<string, Genres> = {};
     let waiting = library.waiting;
     while (waiting > 0 && Date.now() < end && wanted()) {
       try {
@@ -38,7 +38,7 @@ async function gather(wanted: () => boolean): Promise<Artist[][]> {
         await new Promise((r) => setTimeout(r, 2000)); // busy: ask again while there is time
       }
     }
-    out.push(library.artists.map((a) => ({ ...a, genres: found[a.id]?.length ? found[a.id] : a.genres, looking: !!a.looking && waiting > 0 })));
+    out.push(library.artists.map((a) => ({ ...a, ...found[a.id], looking: !!a.looking && waiting > 0 })));
   }
   return out;
 }

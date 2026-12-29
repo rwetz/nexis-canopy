@@ -121,7 +121,7 @@ export function Details({
           <PropertyList
             items={[
               { label: "Your rank", value: `${n.artist!.rank} of ${library.artists.length}` },
-              { label: "Grows on", value: `${parent?.label ?? "–"}${placed ? " (your pick)" : ""}` },
+              { label: "Grows on", value: `${parent?.label ?? "–"}${placed ? " (your pick)" : n.guessed ? " (a guess)" : ""}` },
             ]}
           />
         )

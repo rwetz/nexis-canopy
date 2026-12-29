@@ -48,7 +48,8 @@ const EXTRA = {
   "jazz": "afrobeat, neo-bop, dixieland, stride, fusion music genre",
   "rhythm and blues": "urban contemporary, new orleans r&b, philly soul, christian music, praise & worship, contemporary worship music, contemporary gospel",
   "funk": "afrobeat",
-  "hip-hop": "reggaeton, hip hop culture, atlanta hip-hop, detroit trap, trap latino, trap edm, tread, jersey sound, vaportrap",
+  "hip-hop": "reggaeton, hip hop culture, atlanta hip-hop, trap latino, trap edm, tread, jersey sound, vaportrap",
+  "trap music": "detroit trap",
   "reggae": "dub music, dub, soca music, soca, zouk, calypso, mento, skinhead reggae, dancehall, ragga",
   "latin music": "reggaeton, regional mexican, regional mexicano, corrido tumbado, sierreño, dembow, cumbia, cumbiatón, mpb, funk brasileiro, sertanejo raiz, nueva canción, forró eletrônico",
   "electronic music": "vaporwave, industrial music, psytrance, ebm, electropunk, minimalism, leftfield, liquid funk, berlin school, dreampunk, future bass, instrumental, instrumental music, lo-fi music, lo-fi",
@@ -60,8 +61,10 @@ const EXTRA = {
   "film score": "video game music, musical play, musical, musical theatre, show tune, cabaret, spoken word, comedy music, comedy, novelty music, novelty song, poetry, children's music, children's song, soundtrack, production music, standup comedy, observational comedy, christmas music",
 };
 // Genres with a parent that puts them on the wrong branch: only this one stays.
-const ONLY = { "alternative hip-hop": "hip-hop", "contemporary r&b": "rhythm and blues", "christian music": "rhythm and blues", "experimental music": null, "world music": null };
+const ONLY = { "drill": "trap music", "afrobeats": "world music", "alternative hip-hop": "hip-hop", "contemporary r&b": "rhythm and blues", "christian music": "rhythm and blues", "experimental music": null, "world music": null };
 for (const [up, list] of Object.entries(EXTRA)) for (const g of list.split(", ")) parents.set(g, new Set([...(parents.get(g) ?? []), up]));
+// "American hip-hop" says where nearly all of it is from, not what it sounds like: its kinds are kinds of hip-hop.
+for (const ups of parents.values()) if (ups.delete("american hip-hop")) ups.add("hip-hop");
 for (const [g, up] of Object.entries(ONLY)) parents.set(g, new Set(up ? [up] : []));
 
 // Keep only links that lead to one of our families, cutting loops: "popular

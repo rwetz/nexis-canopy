@@ -1,7 +1,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { IN_TAURI } from "@nexis/design";
 import { DOCK, type Dock } from "./dock";
-import type { Artist, Family, Library, Placings, Players, Playing, Taxonomy, TimeRange, Track } from "./music/types";
+import type { Artist, Family, Genres, Library, Placings, Players, Playing, Taxonomy, TimeRange, Track } from "./music/types";
 
 /**
  * Call a Rust command. In a browser (no Tauri) it resolves `fallback` when one
@@ -43,7 +43,7 @@ export async function loadLibrary(range: TimeRange): Promise<Library> {
 }
 
 /** Look up a few more genres. Call again until `waiting` is 0. */
-export const moreGenres = (range: TimeRange) => call<{ genres: Record<string, string[]>; waiting: number }>("more_genres", { range });
+export const moreGenres = (range: TimeRange) => call<{ genres: Record<string, Genres>; waiting: number }>("more_genres", { range });
 
 /** The songs played most in a time range. The sample has none. */
 export const loadTracks = (range: TimeRange) => call<Track[]>("load_tracks", { range }, []);

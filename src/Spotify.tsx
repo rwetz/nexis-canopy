@@ -28,7 +28,7 @@ import {
   useLoad,
 } from "@nexis/design";
 import { cancelConnect, connect, connection, disconnect, lastPlayed, moreGenres, nowPlaying, openPage, profile, type Profile } from "./backend";
-import type { Library, Playing, TimeRange, Track } from "./music/types";
+import type { Genres, Library, Playing, TimeRange, Track } from "./music/types";
 
 const DASHBOARD = "https://developer.spotify.com/dashboard";
 /** Spotify wants a port here but accepts any port at sign-in, so this one is only an example that passes its form. */
@@ -160,7 +160,7 @@ const AGAIN = [5, 15, 40];
  * while you look at it. Changing the range or closing stops it.
  */
 export function useGenreFill(library: Library | null, range: TimeRange) {
-  const [found, setFound] = React.useState<Record<string, string[]>>({});
+  const [found, setFound] = React.useState<Record<string, Genres>>({});
   const [progress, setProgress] = React.useState<{ of: Library; waiting: number; stuck: string | null } | null>(null);
   const [attempt, setAttempt] = React.useState(0);
 
@@ -177,7 +177,7 @@ export function useGenreFill(library: Library | null, range: TimeRange) {
           if (!live) return;
           waiting = step.waiting;
           failures = 0;
-          if (Object.values(step.genres).some((g) => g.length > 0)) setFound((f) => ({ ...f, ...step.genres }));
+          if (Object.values(step.genres).some((g) => g.genres.length + (g.near?.length ?? 0) > 0)) setFound((f) => ({ ...f, ...step.genres }));
           setProgress({ of: library, waiting, stuck: null });
         } catch (e) {
           if (!live) return;
@@ -200,7 +200,7 @@ export function useGenreFill(library: Library | null, range: TimeRange) {
   const now = progress && progress.of === library ? progress : null;
   const over = now?.waiting === 0;
   const filled = React.useMemo(
-    () => library && { ...library, artists: library.artists.map((a) => ({ ...a, genres: found[a.id]?.length ? found[a.id] : a.genres, looking: !!a.looking && !over })) },
+    () => library && { ...library, artists: library.artists.map((a) => ({ ...a, ...found[a.id], looking: !!a.looking && !over })) },
     [library, found, over],
   );
   return { library: filled, waiting: now?.waiting ?? 0, stuck: now?.stuck ?? null, resume: () => setAttempt((n) => n + 1) };

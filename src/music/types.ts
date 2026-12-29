@@ -7,11 +7,21 @@
 /** What a source of listening data hands the app. Spotify gives order, never play counts, so rank is all there is. */
 export type TimeRange = "short_term" | "medium_term" | "long_term";
 
-export type Artist = {
-  id: string;
-  name: string;
+/** What is known about an artist's genres. */
+export type Genres = {
   /** Genre names in any spelling: `spelling.ts` matches them to the taxonomy. */
   genres: string[];
+  /** How well each of `genres` fits, 1 for the best. Absent: all the same. */
+  votes?: number[];
+  /** With no genres of their own: those of each artist they keep company with, for a guess. */
+  near?: string[][];
+  /** Where they are from, in lower case. */
+  area?: string | null;
+};
+
+export type Artist = Genres & {
+  id: string;
+  name: string;
   /** The artist's page on Spotify. Absent in the sample. */
   url?: string;
   image?: string | null;
@@ -81,6 +91,8 @@ export type TreeNode = {
   players?: number;
   /** A genre, big or small, with a single artist in this library. That artist circles it like a moon, and has it too. */
   solo?: boolean;
+  /** Nobody wrote down a genre for this artist: placed by the company they keep. */
+  guessed?: true;
   /** An artist whose genres are still being looked up: it drifts on the belt outside the tree. */
   drifting?: boolean;
 };

@@ -55,11 +55,15 @@ pub fn run() {
             commands::cancel_connect,
             commands::disconnect,
             commands::load_library,
-            commands::more_genres
+            commands::more_genres,
+            commands::load_tracks,
+            commands::now_playing,
+            commands::last_played,
+            commands::about_genre
         ])
         .setup(|app| {
             let genre_file = app.path().app_cache_dir().ok().map(|d| d.join("artist-genres.json"));
-            app.manage(Arc::new(spotify::Spotify::new(spotify::Hosts::default(), Box::new(spotify::Keychain), genre_file)));
+            app.manage(Arc::new(spotify::Spotify::new(spotify::Hosts::default(), Box::new(spotify::Keychain(app.config().identifier.clone())), genre_file)));
             Ok(())
         })
         .run(tauri::generate_context!())

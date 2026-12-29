@@ -73,6 +73,7 @@ fn app(base: &str, vault: &Memory, file: Option<PathBuf>) -> Spotify {
         api: base.into(),
         wikidata: format!("{base}/sparql"),
         musicbrainz: format!("{base}/mb"),
+        wikipedia: format!("{base}/wiki"),
         musicbrainz_pace: Duration::ZERO,
     };
     Spotify::new(hosts, Box::new(vault.clone()), file)
@@ -97,7 +98,7 @@ fn ok(body: &str) -> Reply {
 }
 
 fn token(n: u32) -> Reply {
-    ok(&format!(r#"{{"access_token":"access{n}","refresh_token":"refresh{n}","expires_in":3600}}"#))
+    ok(&format!(r#"{{"access_token":"access{n}","refresh_token":"refresh{n}","expires_in":3600,"scope":"{SCOPE}"}}"#))
 }
 
 fn saved(refresh: &str) -> Memory {
@@ -106,36 +107,56 @@ fn saved(refresh: &str) -> Memory {
     m
 }
 
+fn connected() -> Connection {
+    Connection::Connected { name: Some("Test".into()), live: true, client_id: CLIENT.into() }
+}
+
 #[test]
 fn signs_in_fills_the_tree_and_forgets_it_all() {
-    let (base, log) = serve(|r| match r {
+    let busy = AtomicU64::new(0);
+    let (base, log) = serve(move |r| match r {
         _ if r.contains("/api/token") && r.contains("code=real") && r.contains("code_verifier=") => token(1),
         _ if r.starts_with("GET /me ") => ok(r#"{"display_name":"Test"}"#),
-        _ if r.contains("/me/top/artists") => ok(r#"{"items":[{"id":"a1","name":"Known"},{"id":"a2","name":"Small"},{"id":"a3","name":"Nobody"}]}"#),
-        _ if r.contains("/sparql") => ok(r#"{"results":{"bindings":[{"id":{"value":"a1"},"l":{"value":"Britpop"}}]}}"#),
-        _ if r.contains("/mb/url") && r.contains("artist/a2") => ok(r#"{"relations":[{"artist":{"id":"mb2"}}]}"#),
-        _ if r.contains("/mb/artist/mb2") => ok(r#"{"genres":[{"name":"stray","count":1},{"name":"hip hop","count":9}]}"#),
+        _ if r.contains("/me/top/artists") => {
+            ok(r#"{"items":[{"id":"a1","name":"Known"},{"id":"a2","name":"Small"},{"id":"a3","name":"Untagged"},{"id":"a4","name":"Nobody"}]}"#)
+        }
+        _ if r.contains("/sparql") => ok(r#"{"results":{"bindings":[{"id":{"value":"a1"},"l":{"value":"popular music"}}]}}"#),
+        // MusicBrainz is mostly busy
+        _ if r.contains("/mb/") && busy.fetch_add(1, Ordering::SeqCst) % 5 != 4 => (503, "", "{}".into()),
+        _ if r.contains("/mb/url") => {
+            let link = |n: u8| format!(r#"{{"resource":"https://open.spotify.com/artist/a{n}","relations":[{{"artist":{{"id":"mb{n}"}}}}]}}"#);
+            ok(&format!(r#"{{"urls":[{},{},{}]}}"#, link(1), link(2), link(3)))
+        }
+        _ if r.contains("/mb/artist?query=") => ok(
+            r#"{"artists":[{"id":"mb1","tags":[{"name":"Britpop","count":2}]},{"id":"mb2","tags":[{"name":"stray","count":1},{"name":"hip hop","count":9},{"name":"no","count":0}]},{"id":"mb3"}]}"#,
+        ),
+        _ if r.contains("/mb/artist/mb3") => ok(r#"{"release-groups":[{"genres":[{"name":"dub"}]},{"genres":[{"name":"dub"},{"name":"ska"}]}]}"#),
         _ => (404, "", "{}".into()),
     });
     let file = std::env::temp_dir().join(format!("canopy-test-{}/genres.json", std::process::id()));
     let vault = Memory::default();
     let s = app(&base, &vault, Some(file.clone()));
     assert_eq!(s.connection().unwrap(), Connection::None);
-    assert_eq!(s.connect(CLIENT, agree).unwrap(), Connection::Connected { name: Some("Test".into()) });
+    assert_eq!(s.connect(CLIENT, agree).unwrap(), connected());
 
     let library = s.library("short_term").unwrap();
-    assert_eq!(library.artists[0].genres, ["britpop"]);
-    assert_eq!(library.waiting, 2);
-    assert_eq!(s.more_genres("short_term").unwrap().genres["a2"], ["hip hop"]);
-    assert_eq!(s.more_genres("short_term").unwrap().waiting, 0);
+    assert_eq!(library.waiting, 4);
+    // one batch settles everybody but the artist without tags
+    let step = s.more_genres("short_term").unwrap();
+    assert_eq!(step.genres["a1"], ["popular music", "britpop"]);
+    assert_eq!(step.genres["a2"], ["hip hop"]);
+    assert_eq!(step.waiting, 1);
+    let step = s.more_genres("short_term").unwrap();
+    assert_eq!((step.genres["a3"].clone(), step.waiting), (vec!["dub".to_string(), "ska".into()], 0));
 
     // a restart: still signed in, and nothing is looked up twice
-    let asked = lock(&log).iter().filter(|r| r.contains("/sparql") || r.contains("/mb/")).count();
+    let asked = || lock(&log).iter().filter(|r| r.contains("/sparql") || r.contains("/mb/")).count();
+    let before = asked();
     let again = app(&base, &vault, Some(file.clone()));
-    assert_eq!(again.connection().unwrap(), Connection::Connected { name: Some("Test".into()) });
-    again.genres.ask_wikidata(&again.http, &again.hosts, &["a1".into(), "a2".into()], &|| true).unwrap();
-    assert_eq!(again.genres.waiting(&["a1".into(), "a2".into(), "a3".into()]), 0);
-    assert_eq!(lock(&log).iter().filter(|r| r.contains("/sparql") || r.contains("/mb/")).count(), asked);
+    assert_eq!(again.connection().unwrap(), connected());
+    let all: Vec<String> = ["a1", "a2", "a3", "a4"].map(String::from).into();
+    again.genres.step(&again.http, &again.hosts, &all, &|| true).unwrap();
+    assert_eq!((again.genres.waiting(&all), asked()), (0, before));
 
     s.disconnect().unwrap();
     assert_eq!(s.connection().unwrap(), Connection::None);
@@ -158,6 +179,32 @@ fn keeps_the_new_refresh_token_and_notices_the_end_of_a_sign_in() {
     // 401, then the refresh is turned down as well
     assert!(s.library("short_term").unwrap_err().contains("Connect again"));
     assert_eq!(s.connection().unwrap(), Connection::Expired { client_id: CLIENT.into() });
+}
+
+#[test]
+fn reads_what_is_playing_and_explains_a_genre() {
+    let song = r#"{"id":"t1","name":"Song","artists":[{"id":"a1","name":"Known"}],"album":{"name":"Album","images":[{"url":"big","width":640},{"url":"mid","width":300},{"url":"small","width":64}]}}"#;
+    let playing = std::sync::atomic::AtomicBool::new(true);
+    let (base, _) = serve(move |r| match r {
+        _ if r.contains("/api/token") => token(1),
+        _ if r.contains("currently-playing") && playing.swap(false, Ordering::SeqCst) => ok(&format!(r#"{{"is_playing":true,"item":{song}}}"#)),
+        _ if r.contains("currently-playing") => (204, "", String::new()),
+        // a file of the listener's own has no ID
+        _ if r.contains("recently-played") => ok(&format!(r#"{{"items":[{{"track":{song}}},{{"track":{{"id":null,"name":"Mine","artists":[]}}}}]}}"#)),
+        _ if r.contains("/wiki/rage_music") => {
+            ok(r#"{"type":"standard","extract":"Rage is a microgenre of trap music.","content_urls":{"desktop":{"page":"https://en.wikipedia.org/wiki/Rage_music"}}}"#)
+        }
+        _ if r.contains("/wiki/rage") => ok(r#"{"type":"standard","extract":"Rage is intense anger."}"#),
+        _ => (404, "", "{}".into()),
+    });
+    let s = app(&base, &saved("refresh0"), None);
+    let now = s.now_playing().unwrap().unwrap();
+    assert_eq!((now.name.as_str(), now.image.as_deref()), ("Song", Some("mid")));
+    assert_eq!(s.now_playing().unwrap(), None);
+    assert_eq!(s.last_played().unwrap(), [now]);
+    assert!(s.about_genre("rage").unwrap().unwrap().text.contains("trap"));
+    // a sign-in from before "now playing" existed says so
+    assert!(matches!(s.connection().unwrap(), Connection::Connected { live: false, .. }));
 }
 
 #[test]

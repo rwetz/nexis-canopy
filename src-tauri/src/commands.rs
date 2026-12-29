@@ -10,7 +10,7 @@ use serde::Serialize;
 use tauri::State;
 use tauri_plugin_opener::OpenerExt;
 
-use crate::spotify::{Connection, GenreStep, Library, Spotify};
+use crate::spotify::{About, Connection, GenreStep, Library, Spotify, Track};
 
 #[derive(Serialize)]
 pub struct AppInfo {
@@ -66,4 +66,24 @@ pub async fn load_library(spotify: App<'_>, range: String) -> Result<Library, St
 #[tauri::command]
 pub async fn more_genres(spotify: App<'_>, range: String) -> Result<GenreStep, String> {
     work(spotify, move |s| s.more_genres(&range)).await
+}
+
+#[tauri::command]
+pub async fn load_tracks(spotify: App<'_>, range: String) -> Result<Vec<Track>, String> {
+    work(spotify, move |s| s.tracks(&range)).await
+}
+
+#[tauri::command]
+pub async fn now_playing(spotify: App<'_>) -> Result<Option<Track>, String> {
+    work(spotify, |s| s.now_playing()).await
+}
+
+#[tauri::command]
+pub async fn last_played(spotify: App<'_>) -> Result<Vec<Track>, String> {
+    work(spotify, |s| s.last_played()).await
+}
+
+#[tauri::command]
+pub async fn about_genre(spotify: App<'_>, genre: String) -> Result<Option<About>, String> {
+    work(spotify, move |s| s.about_genre(&genre)).await
 }

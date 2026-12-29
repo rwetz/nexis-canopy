@@ -4,9 +4,10 @@
 // ║  2026                                ║
 // ╚══════════════════════════════════════╝
 
-//! Which genres an artist plays. Spotify no longer says, so: Wikidata first (a
-//! batch per request), then MusicBrainz for artists Wikidata has nothing on
-//! (one request a second). Both are asked by Spotify artist ID and nothing else.
+//! Which genres an artist plays. Spotify no longer says, so everybody is asked
+//! about in batches: Wikidata, then MusicBrainz (its link to the Spotify page,
+//! then its listeners' tags). An artist nobody tagged gets the genres of their
+//! own releases. All of it goes by Spotify artist ID; no names are sent.
 //!
 //! Answers are kept in one file for 30 days, and deleted on Disconnect.
 
@@ -23,13 +24,23 @@ use crate::spotify::{lock, Hosts};
 
 const KEEP: u64 = 30 * 24 * 3600;
 const BATCH: usize = 50;
-const MOST_GENRES: usize = 5;
+const MOST_GENRES: usize = 8;
+/// MusicBrainz turns down more than half of all requests when it is busy, so
+/// giving up early would leave most artists without a genre.
+const TRIES: u32 = 10;
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+enum Next {
+    MusicBrainz,
+    /// Known to MusicBrainz under this ID, but nobody tagged them.
+    Releases(String),
+    Nothing,
+}
 
 #[derive(Serialize, Deserialize, Clone)]
 struct Page {
     genres: Vec<String>,
-    /// Nothing more to ask: there are genres, or MusicBrainz has been asked too.
-    done: bool,
+    next: Next,
     at: u64,
 }
 
@@ -56,9 +67,13 @@ impl GenreBook {
         lock(&self.pages).get(id).map(|p| p.genres.clone()).unwrap_or_default()
     }
 
+    pub fn looking(&self, id: &str) -> bool {
+        !lock(&self.pages).get(id).is_some_and(|p| p.next == Next::Nothing)
+    }
+
     pub fn waiting(&self, ids: &[String]) -> usize {
         let pages = lock(&self.pages);
-        ids.iter().filter(|id| !pages.get(*id).is_some_and(|p| p.done)).count()
+        ids.iter().filter(|id| !pages.get(*id).is_some_and(|p| p.next == Next::Nothing)).count()
     }
 
     pub fn forget(&self) {
@@ -81,7 +96,7 @@ impl GenreBook {
             let found = wikidata(http, &hosts.wikidata, batch)?;
             let pages = batch.iter().map(|id| {
                 let genres = found.get(*id).cloned().unwrap_or_default();
-                ((*id).clone(), Page { done: !genres.is_empty(), genres, at: now() })
+                ((*id).clone(), Page { genres, next: Next::MusicBrainz, at: now() })
             });
             self.write(pages.collect(), current);
             all.extend(found);
@@ -89,20 +104,69 @@ impl GenreBook {
         Ok(all)
     }
 
-    /// One small piece of work: Wikidata if it still has to be asked, else
-    /// MusicBrainz about the most played artist without genres.
+    /// One small piece of work: a batch nobody has been asked about yet, else
+    /// the releases of the most played artist without genres.
     pub fn step(&self, http: &ureq::Agent, hosts: &Hosts, ids: &[String], current: Current) -> Result<HashMap<String, Vec<String>>, String> {
         if ids.iter().any(|id| !lock(&self.pages).contains_key(id)) {
             return self.ask_wikidata(http, hosts, ids, current);
         }
-        let next = {
-            let pages = lock(&self.pages);
-            ids.iter().find(|id| !pages.get(*id).is_some_and(|p| p.done)).cloned()
+        let pages = lock(&self.pages).clone();
+        let batch: Vec<&String> = ids.iter().filter(|id| pages[*id].next == Next::MusicBrainz).take(BATCH).collect();
+        if !batch.is_empty() {
+            return self.ask_musicbrainz(http, hosts, &batch, &pages, current);
+        }
+        let Some((id, mbid)) = ids.iter().find_map(|id| match &pages[id].next {
+            Next::Releases(mbid) => Some((id.clone(), mbid)),
+            _ => None,
+        }) else {
+            return Ok(HashMap::new());
         };
-        let Some(id) = next else { return Ok(HashMap::new()) };
-        let genres = self.musicbrainz(http, hosts, &id)?;
-        self.write(vec![(id.clone(), Page { genres: genres.clone(), done: true, at: now() })], current);
+        let artist = self.paced(http, hosts, &format!("{}/artist/{mbid}?inc=genres+release-groups&fmt=json", hosts.musicbrainz))?;
+        let genres = artist.map(|a| of_releases(&a)).unwrap_or_default();
+        self.write(vec![(id.clone(), Page { genres: genres.clone(), next: Next::Nothing, at: now() })], current);
         Ok(HashMap::from([(id, genres)]))
+    }
+
+    /// Two requests for up to 50 artists.
+    fn ask_musicbrainz(&self, http: &ureq::Agent, hosts: &Hosts, ids: &[&String], pages: &HashMap<String, Page>, current: Current) -> Result<HashMap<String, Vec<String>>, String> {
+        let links: String = ids.iter().map(|id| format!("resource=https://open.spotify.com/artist/{id}&")).collect();
+        let answer = self.paced(http, hosts, &format!("{}/url?{links}inc=artist-rels&fmt=json", hosts.musicbrainz))?.unwrap_or(Value::Null);
+        // several addresses come back as a list, a single one as itself
+        let found = answer["urls"].as_array().cloned().unwrap_or_else(|| vec![answer]);
+        let mut mbids: HashMap<&str, String> = HashMap::new();
+        for link in &found {
+            let id = link["resource"].as_str().and_then(|r| r.rsplit('/').next());
+            let mbid = link["relations"].as_array().into_iter().flatten().find_map(|r| r["artist"]["id"].as_str());
+            if let (Some(id), Some(mbid)) = (id, mbid) {
+                mbids.insert(id, mbid.into());
+            }
+        }
+        let mut tags: HashMap<String, Vec<String>> = HashMap::new();
+        if !mbids.is_empty() {
+            let query = mbids.values().map(|m| format!("arid:{m}")).collect::<Vec<_>>().join("%20OR%20");
+            let answer = self.paced(http, hosts, &format!("{}/artist?query={query}&limit=100&fmt=json", hosts.musicbrainz))?.unwrap_or(Value::Null);
+            for a in answer["artists"].as_array().into_iter().flatten() {
+                tags.insert(a["id"].as_str().unwrap_or_default().into(), top_voted(&a["tags"]));
+            }
+        }
+        let mut new = Vec::new();
+        for id in ids {
+            let mbid = mbids.get(id.as_str());
+            let mut genres = pages[*id].genres.clone();
+            for g in mbid.and_then(|m| tags.get(m)).into_iter().flatten() {
+                if !genres.contains(g) {
+                    genres.push(g.clone());
+                }
+            }
+            let next = match mbid {
+                Some(m) if genres.is_empty() => Next::Releases(m.clone()),
+                _ => Next::Nothing,
+            };
+            new.push(((*id).clone(), Page { genres, next, at: now() }));
+        }
+        let out = new.iter().map(|(id, p)| (id.clone(), p.genres.clone())).collect();
+        self.write(new, current);
+        Ok(out)
     }
 
     fn write(&self, new: Vec<(String, Page)>, current: Current) {
@@ -122,21 +186,10 @@ impl GenreBook {
         }
     }
 
-    fn musicbrainz(&self, http: &ureq::Agent, hosts: &Hosts, id: &str) -> Result<Vec<String>, String> {
-        let link = format!("{}/url?resource=https://open.spotify.com/artist/{id}&inc=artist-rels&fmt=json", hosts.musicbrainz);
-        let Some(link) = self.paced(http, hosts, &link)? else { return Ok(vec![]) };
-        let Some(mbid) = link["relations"].as_array().into_iter().flatten().find_map(|r| r["artist"]["id"].as_str()) else {
-            return Ok(vec![]);
-        };
-        let artist = self.paced(http, hosts, &format!("{}/artist/{mbid}?inc=genres&fmt=json", hosts.musicbrainz))?;
-        Ok(artist.map(|a| top_voted(&a)).unwrap_or_default())
-    }
-
-    /// GET at the allowed pace. `None` is a 404. It is often briefly busy, so
-    /// that gets two more tries.
+    /// GET at the allowed pace. `None` is a 404.
     fn paced(&self, http: &ureq::Agent, hosts: &Hosts, url: &str) -> Result<Option<Value>, String> {
         let mut last = lock(&self.last_call);
-        for pause in [1, 3, 0] {
+        for _ in 0..TRIES {
             if let Some(at) = *last {
                 sleep(hosts.musicbrainz_pace.saturating_sub(at.elapsed()));
             }
@@ -146,7 +199,7 @@ impl GenreBook {
             match res.status().as_u16() {
                 200 => return res.body_mut().read_json().map(Some).map_err(|_| "MusicBrainz sent something unreadable.".into()),
                 404 => return Ok(None),
-                429 | 503 => sleep(hosts.musicbrainz_pace * pause),
+                429 | 503 => {}
                 s => return Err(format!("MusicBrainz is not answering properly ({s}).")),
             }
         }
@@ -154,23 +207,34 @@ impl GenreBook {
     }
 }
 
-/// Listeners vote on genres there. One stray vote should not place an artist.
-fn top_voted(artist: &Value) -> Vec<String> {
-    let mut votes: Vec<(i64, &str)> = artist["genres"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|g| Some((g["count"].as_i64()?, g["name"].as_str()?)))
-        .collect();
-    votes.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
+/// Listeners vote on tags there. One stray vote should not place an artist.
+fn top_voted(tags: &Value) -> Vec<String> {
+    let votes = tags.as_array().into_iter().flatten();
+    ranked(votes.filter_map(|g| Some((g["count"].as_i64()?, g["name"].as_str()?.to_lowercase()))).collect())
+}
+
+/// The genres an artist's releases have most in common.
+fn of_releases(artist: &Value) -> Vec<String> {
+    let mut count: HashMap<String, i64> = HashMap::new();
+    for release in artist["release-groups"].as_array().into_iter().flatten() {
+        for g in release["genres"].as_array().into_iter().flatten().filter_map(|g| g["name"].as_str()) {
+            *count.entry(g.to_lowercase()).or_default() += 1;
+        }
+    }
+    ranked(count.into_iter().map(|(g, n)| (n, g)).collect())
+}
+
+fn ranked(mut votes: Vec<(i64, String)>) -> Vec<String> {
+    votes.retain(|v| v.0 > 0);
+    votes.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     let top = votes.first().map_or(0, |v| v.0);
-    votes.into_iter().filter(|v| v.0 * 5 >= top).take(MOST_GENRES).map(|v| v.1.to_lowercase()).collect()
+    votes.into_iter().filter(|v| v.0 * 5 >= top).take(MOST_GENRES).map(|v| v.1).collect()
 }
 
 fn wikidata(http: &ureq::Agent, url: &str, ids: &[&String]) -> Result<HashMap<String, Vec<String>>, String> {
     let list: String = ids.iter().map(|id| format!("\"{id}\" ")).collect();
     let query = format!(
-        "SELECT DISTINCT ?id ?l WHERE {{ VALUES ?id {{ {list}}} ?a wdt:P1902 ?id; wdt:P136 ?g. ?g rdfs:label ?l. FILTER(lang(?l)=\"en\") }} ORDER BY ?id ?l"
+        "SELECT DISTINCT ?id ?l WHERE {{ VALUES ?id {{ {list}}} ?a wdt:P1902 ?id; wdt:P136 ?g. ?g rdfs:label ?l. FILTER(lang(?l) IN (\"en\", \"mul\")) }} ORDER BY ?id ?l"
     );
     let mut res = http
         .post(url)
@@ -181,10 +245,14 @@ fn wikidata(http: &ureq::Agent, url: &str, ids: &[&String]) -> Result<HashMap<St
         return Err(format!("Wikidata is not answering properly ({}).", res.status().as_u16()));
     }
     let body: Value = res.body_mut().read_json().map_err(|_| "Wikidata sent something unreadable.".to_string())?;
+    // "mul" holds names that are the same in every language, like "punk rock"
     let mut out: HashMap<String, Vec<String>> = HashMap::new();
     for row in body["results"]["bindings"].as_array().into_iter().flatten() {
         if let (Some(id), Some(genre)) = (row["id"]["value"].as_str(), row["l"]["value"].as_str()) {
-            out.entry(id.into()).or_default().push(genre.to_lowercase());
+            let (genres, genre) = (out.entry(id.into()).or_default(), genre.to_lowercase());
+            if !genres.contains(&genre) {
+                genres.push(genre);
+            }
         }
     }
     Ok(out)

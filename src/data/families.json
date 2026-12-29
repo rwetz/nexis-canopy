@@ -9,8 +9,11 @@
   { "id": "latin", "label": "Latin", "color": "#ff7a59", "shape": { "kind": "star", "points": 14, "cut": 0.8 }, "roots": ["latin music", "music of latin america"] },
   { "id": "electronic", "label": "Electronic", "color": "#00d5ff", "shape": { "kind": "poly", "points": 4 }, "roots": ["electronic music", "dance music", "ambient music"] },
   { "id": "pop", "label": "Pop", "color": "#ff5ad9", "shape": { "kind": "petal", "points": 11, "cut": 0.09 }, "roots": ["pop music"] },
-  { "id": "classical", "label": "Classical", "color": "#7d7bff", "shape": { "kind": "petal", "points": 4, "cut": 0.22 }, "roots": ["classical music", "art music", "film score"] },
+  { "id": "classical", "label": "Classical", "color": "#7d7bff", "shape": { "kind": "petal", "points": 4, "cut": 0.22 }, "roots": ["classical music", "art music"] },
   { "id": "folk", "label": "Folk", "color": "#b4f000", "shape": { "kind": "petal", "points": 6, "cut": 0.18 }, "roots": ["folk music", "contemporary folk music", "traditional folk music"] },
   { "id": "country", "label": "Country", "color": "#e0a458", "shape": { "kind": "star", "points": 5, "cut": 0.55 }, "roots": ["country music"] },
+  { "id": "world", "label": "Around the world", "color": "#14c7a5", "shape": { "kind": "star", "points": 8, "cut": 0.68 }, "roots": ["world music"] },
+  { "id": "experimental", "label": "Experimental", "color": "#f3ead7", "shape": { "kind": "star", "points": 3, "cut": 0.4 }, "roots": ["experimental music"] },
+  { "id": "stage", "label": "Stage and screen", "color": "#ffa3b1", "shape": { "kind": "petal", "points": 8, "cut": 0.13 }, "roots": ["film score"] },
   { "id": "other", "label": "Elsewhere", "color": "#8fa3bf", "shape": { "kind": "poly", "points": 8 }, "roots": [] }
 ]

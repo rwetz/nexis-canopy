@@ -26,7 +26,9 @@ use sha2::{Digest, Sha256};
 
 use crate::genres::GenreBook;
 
-const SCOPE: &str = "user-top-read";
+const SCOPE: &str = "user-top-read user-read-recently-played user-read-currently-playing";
+/// What "now playing" and "last played" need. Older sign-ins do not have it.
+const LIVE: [&str; 2] = ["user-read-recently-played", "user-read-currently-playing"];
 const SIGN_IN_LIMIT: Duration = Duration::from_secs(5 * 60);
 const LIBRARY_LIFE: Duration = Duration::from_secs(60 * 60);
 const PAGE: usize = 50;
@@ -38,6 +40,7 @@ pub struct Hosts {
     pub api: String,
     pub wikidata: String,
     pub musicbrainz: String,
+    pub wikipedia: String,
     /// MusicBrainz allows one request a second.
     pub musicbrainz_pace: Duration,
 }
@@ -49,6 +52,7 @@ impl Default for Hosts {
             api: "https://api.spotify.com/v1".into(),
             wikidata: "https://query.wikidata.org/sparql".into(),
             musicbrainz: "https://musicbrainz.org/ws/2".into(),
+            wikipedia: "https://en.wikipedia.org/api/rest_v1/page/summary".into(),
             musicbrainz_pace: Duration::from_millis(1100),
         }
     }
@@ -61,11 +65,12 @@ pub trait Vault: Send + Sync {
     fn clear(&self) -> Result<(), String>;
 }
 
-pub struct Keychain;
+/// Named after the app's identifier, so a test build has a sign-in of its own.
+pub struct Keychain(pub String);
 
 impl Keychain {
-    fn entry() -> Result<keyring::Entry, String> {
-        keyring::Entry::new("app.nexis.canopy", "spotify").map_err(Self::explain)
+    fn entry(&self) -> Result<keyring::Entry, String> {
+        keyring::Entry::new(&self.0, "spotify").map_err(Self::explain)
     }
     fn explain(e: keyring::Error) -> String {
         format!("Your system's keychain did not answer: {e}")
@@ -75,17 +80,17 @@ impl Keychain {
 // Bytes, not text: Windows stores text as UTF-16, which halves its size limit.
 impl Vault for Keychain {
     fn load(&self) -> Result<Option<Vec<u8>>, String> {
-        match Self::entry()?.get_secret() {
+        match self.entry()?.get_secret() {
             Ok(secret) => Ok(Some(secret)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(e) => Err(Self::explain(e)),
         }
     }
     fn save(&self, secret: &[u8]) -> Result<(), String> {
-        Self::entry()?.set_secret(secret).map_err(Self::explain)
+        self.entry()?.set_secret(secret).map_err(Self::explain)
     }
     fn clear(&self) -> Result<(), String> {
-        match Self::entry()?.delete_credential() {
+        match self.entry()?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(e) => Err(Self::explain(e)),
         }
@@ -98,14 +103,27 @@ struct Account {
     name: Option<String>,
     /// Absent once Spotify has ended the sign-in (it does after 180 days).
     refresh_token: Option<String>,
+    /// What Spotify let the app read, in its own words.
+    #[serde(default)]
+    scope: String,
+}
+
+impl Account {
+    fn live(&self) -> bool {
+        LIVE.iter().all(|s| self.scope.split(' ').any(|have| have == *s))
+    }
 }
 
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Connection {
     None,
+    #[serde(rename_all = "camelCase")]
     Connected {
         name: Option<String>,
+        /// May read what is playing. If not, signing in again adds it.
+        live: bool,
+        client_id: String,
     },
     /// Signed out by Spotify. The client ID is kept so signing in again is one click.
     #[serde(rename_all = "camelCase")]
@@ -119,6 +137,28 @@ pub struct Artist {
     pub id: String,
     pub name: String,
     pub genres: Vec<String>,
+    pub url: String,
+    pub image: Option<String>,
+    /// Their genres have not been looked up everywhere yet.
+    pub looking: bool,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Track {
+    pub id: String,
+    pub name: String,
+    /// ID and name, as credited.
+    pub artists: Vec<(String, String)>,
+    pub album: String,
+    pub image: Option<String>,
+    pub url: String,
+}
+
+/// What Wikipedia says about a genre.
+#[derive(Serialize, Clone, Debug)]
+pub struct About {
+    pub text: String,
     pub url: String,
 }
 
@@ -160,7 +200,13 @@ impl From<String> for Fail {
     }
 }
 
-type Names = Vec<(String, String)>;
+#[derive(Clone)]
+struct Found {
+    id: String,
+    name: String,
+    image: Option<String>,
+}
+type Names = Vec<Found>;
 
 #[derive(Default)]
 struct Session {
@@ -169,6 +215,7 @@ struct Session {
     account: u64,
     access: Option<(String, Instant)>,
     artists: HashMap<String, (Instant, Names)>,
+    tracks: HashMap<String, (Instant, Vec<Track>)>,
     /// Out of quota: do not ask Spotify again before this.
     blocked_until: Option<Instant>,
 }
@@ -221,7 +268,7 @@ impl Spotify {
         Ok(match self.account()? {
             None => Connection::None,
             Some(Account { refresh_token: None, client_id, .. }) => Connection::Expired { client_id },
-            Some(Account { name, .. }) => Connection::Connected { name },
+            Some(a) => Connection::Connected { live: a.live(), name: a.name, client_id: a.client_id },
         })
     }
 
@@ -276,9 +323,10 @@ impl Spotify {
         if self.attempt.load(Ordering::SeqCst) != attempt {
             return Err(CANCELLED.into());
         }
-        self.store(&Account { client_id: client_id.into(), name: name.clone(), refresh_token: Some(refresh_token) })?;
+        let account = Account { client_id: client_id.into(), name, refresh_token: Some(refresh_token), scope: tokens.scope };
+        self.store(&account)?;
         *session = Session { account: session.account + 1, access: Some((tokens.access_token, tokens.until)), ..Session::default() };
-        Ok(Connection::Connected { name })
+        Ok(Connection::Connected { live: account.live(), name: account.name, client_id: account.client_id })
     }
 
     pub fn cancel_connect(&self) {
@@ -301,11 +349,13 @@ impl Spotify {
         let _ = self.genres.ask_wikidata(&self.http, &self.hosts, &ids(&names), &|| self.still(account));
         let artists: Vec<Artist> = names
             .iter()
-            .map(|(id, name)| Artist {
-                id: id.clone(),
-                name: name.clone(),
-                genres: self.genres.of(id),
-                url: format!("https://open.spotify.com/artist/{id}"),
+            .map(|a| Artist {
+                genres: self.genres.of(&a.id),
+                looking: self.genres.looking(&a.id),
+                url: format!("https://open.spotify.com/artist/{}", a.id),
+                id: a.id.clone(),
+                name: a.name.clone(),
+                image: a.image.clone(),
             })
             .collect();
         Ok(Library { source: "spotify", artists, waiting: self.genres.waiting(&ids(&names)) })
@@ -320,14 +370,67 @@ impl Spotify {
         Ok(GenreStep { genres: found, waiting: self.genres.waiting(&all) })
     }
 
+    /// The most played tracks, in memory only like the artists.
+    pub fn tracks(&self, range: &str) -> Result<Vec<Track>, String> {
+        check_range(range)?;
+        let account = {
+            let session = lock(&self.session);
+            if let Some((at, tracks)) = session.tracks.get(range) {
+                if at.elapsed() < LIBRARY_LIFE {
+                    return Ok(tracks.clone());
+                }
+            }
+            session.account
+        };
+        let page = self.get_signed_in(&format!("{}/me/top/tracks?time_range={range}&limit={PAGE}", self.hosts.api))?;
+        let tracks: Vec<Track> = page["items"].as_array().into_iter().flatten().filter_map(track).collect();
+        let mut session = lock(&self.session);
+        if session.account != account {
+            return Err("The Spotify connection changed. Try again.".into());
+        }
+        session.tracks.insert(range.into(), (Instant::now(), tracks.clone()));
+        Ok(tracks)
+    }
+
+    /// The song playing right now, if one is.
+    pub fn now_playing(&self) -> Result<Option<Track>, String> {
+        let now = self.get_signed_in(&format!("{}/me/player/currently-playing", self.hosts.api))?;
+        Ok(if now["is_playing"] == true { track(&now["item"]) } else { None })
+    }
+
+    /// The last songs played, newest first. Not kept.
+    pub fn last_played(&self) -> Result<Vec<Track>, String> {
+        let page = self.get_signed_in(&format!("{}/me/player/recently-played?limit={PAGE}", self.hosts.api))?;
+        Ok(page["items"].as_array().into_iter().flatten().filter_map(|p| track(&p["track"])).collect())
+    }
+
+    /// The first lines of Wikipedia's page on a genre. Only the genre is sent.
+    pub fn about_genre(&self, genre: &str) -> Result<Option<About>, String> {
+        let base = genre.trim_end_matches(" music");
+        for title in [genre.to_string(), format!("{base} music"), format!("{base} (music)"), format!("{base} (music genre)")] {
+            let mut url = url::Url::parse(&self.hosts.wikipedia).map_err(|e| e.to_string())?;
+            url.path_segments_mut().map_err(|_| "Bad address")?.push(&title.replace(' ', "_"));
+            let mut res = self.http.get(url.as_str()).call().map_err(|_| "Can't reach Wikipedia.".to_string())?;
+            let body: Value = res.body_mut().read_json().unwrap_or(Value::Null);
+            let text = body["extract"].as_str().unwrap_or_default();
+            // "Rage" and "Drill" are also other things: only take a page about music
+            let musical = ["music", "genre", "song", "rock", "hip-hop", "hip hop", "jazz"].iter().any(|w| text.to_lowercase().contains(w));
+            if res.status().as_u16() == 200 && body["type"] == "standard" && musical {
+                let page = body["content_urls"]["desktop"]["page"].as_str().unwrap_or_default();
+                if page.starts_with("https://en.wikipedia.org/") {
+                    return Ok(Some(About { text: text.into(), url: page.into() }));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     fn still(&self, account: u64) -> bool {
         lock(&self.session).account == account
     }
 
     fn top_artists(&self, range: &str) -> Result<(u64, Names), String> {
-        if !["short_term", "medium_term", "long_term"].contains(&range) {
-            return Err(format!("Unknown time range: {range}"));
-        }
+        check_range(range)?;
         let account = {
             let session = lock(&self.session);
             if let Some((at, names)) = session.artists.get(range) {
@@ -344,8 +447,8 @@ impl Spotify {
             let items = page["items"].as_array().cloned().unwrap_or_default();
             for a in &items {
                 if let (Some(id), Some(name)) = (a["id"].as_str(), a["name"].as_str()) {
-                    if !names.iter().any(|(have, _)| have == id) {
-                        names.push((id.into(), name.into()));
+                    if !names.iter().any(|have| have.id == id) {
+                        names.push(Found { id: id.into(), name: name.into(), image: picture(&a["images"]) });
                     }
                 }
             }
@@ -453,6 +556,7 @@ impl Spotify {
                 return Ok(Tokens {
                     access_token: access.into(),
                     refresh_token: body["refresh_token"].as_str().map(str::to_owned),
+                    scope: body["scope"].as_str().unwrap_or_default().into(),
                     until: asked + Duration::from_secs(life),
                 });
             }
@@ -472,6 +576,7 @@ impl Spotify {
             let body: Value = res.body_mut().read_json().unwrap_or(Value::Null);
             match status {
                 200 if !body.is_null() => return Ok(body),
+                204 => return Ok(Value::Null), // nothing is playing
                 401 => return Err(Fail::Expired),
                 403 => return Err(Fail::Refused),
                 429 if body["error"]["reason"] == "QUOTA_EXCEEDED" => {
@@ -516,16 +621,47 @@ impl Spotify {
     }
 }
 
+fn check_range(range: &str) -> Result<(), String> {
+    if ["short_term", "medium_term", "long_term"].contains(&range) {
+        return Ok(());
+    }
+    Err(format!("Unknown time range: {range}"))
+}
+
+/// The smallest picture that is still sharp in the details card.
+fn picture(images: &Value) -> Option<String> {
+    let images = images.as_array()?;
+    let wide = |i: &&Value| i["width"].as_u64().unwrap_or(0);
+    let best = images.iter().filter(|i| wide(i) >= 300).min_by_key(wide).or(images.first())?;
+    best["url"].as_str().map(str::to_owned)
+}
+
+/// `None` for podcasts, adverts and files of the listener's own.
+fn track(t: &Value) -> Option<Track> {
+    let id = t["id"].as_str()?;
+    let artists: Vec<_> =
+        t["artists"].as_array()?.iter().filter_map(|a| Some((a["id"].as_str()?.to_owned(), a["name"].as_str()?.to_owned()))).collect();
+    Some(Track {
+        id: id.into(),
+        name: t["name"].as_str()?.into(),
+        artists,
+        album: t["album"]["name"].as_str().unwrap_or_default().into(),
+        image: picture(&t["album"]["images"]),
+        url: format!("https://open.spotify.com/track/{id}"),
+    })
+}
+
 const CANCELLED: &str = "Sign-in cancelled.";
 
 struct Tokens {
     access_token: String,
     refresh_token: Option<String>,
+    scope: String,
     until: Instant,
 }
 
 fn ids(names: &Names) -> Vec<String> {
-    names.iter().map(|(id, _)| id.clone()).collect()
+    names.iter().map(|a| a.id.clone()).collect()
 }
 
 fn offline() -> Fail {

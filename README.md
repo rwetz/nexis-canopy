@@ -40,13 +40,13 @@ built but new. See [the scope](docs/SCOPE.md).
 
 ### Download
 
-Not released yet.
+Get the Windows installer from the [latest release](https://github.com/rwetz/nexis-canopy/releases/latest).
+It is not code-signed yet, so Windows may warn before you open it. Nexis Hub can
+install and update it for you.
 
 ### From source
 
-This needs a checkout of [nexis-design](https://github.com/rwetz/nexis-design)
-next to this folder, with its canvas component. That part is not published yet,
-so for now Canopy only builds on the author's machine.
+You need Node 22+, pnpm and Rust.
 
 ```bash
 pnpm install

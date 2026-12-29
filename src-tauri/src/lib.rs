@@ -46,6 +46,8 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_os::init())
+        // Start in the look Nexis Hub shares, if it shares one.
+        .plugin(nexis_family::shared_look("nexis-canopy"))
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         // Every #[tauri::command] must be listed here, or invoke() fails at

@@ -32,10 +32,17 @@ legal advice.
   for the sample only; Spotify data shows rank and size.
 - **Storage.** Artist lists live in memory only. On disk: genres by artist ID
   (from Wikidata and MusicBrainz) for 30 days. In the keychain: the sign-in,
-  client ID and display name. Disconnect deletes all of it. So no long-term
-  listening history.
-- **Attribution.** "Data from Spotify" on screen, and "Open in Spotify" on each
+  client ID and display name. Disconnect deletes all of it except the client ID,
+  which is yours and saves you typing it again. So no long-term listening history.
+- **Attribution.** The playing card names Spotify ("Data from Spotify" shows at the
+  bottom when the card is hidden), album art is whole and links to Spotify, and "Open in Spotify" on each
   artist. The official Spotify mark is still to do (milestone 2).
+- **Sound and pictures.** The policy says not to synchronise Spotify's sound with
+  visuals. The moving line follows the loudness of the whole computer, from
+  Windows, whatever is playing it; nothing is read from Spotify for it. Look at
+  this again before sharing the app with others.
+- **Writing.** Only one thing is ever written: a private playlist, from a button
+  that says so, after the songs were shown.
 - **AI tools.** Do not paste real Spotify responses into an AI coding session.
   Agents work from the bundled sample only.
 
@@ -71,25 +78,44 @@ instead of hanging on Elsewhere.
    library and specific. Its other genres show as dashed arcs.
 3. **Parent:** a genre with several broader genres goes under the one you play
    more. Jazz rap sits under Jazz for a jazz listener and Hip-hop for a rap one.
-4. **Tidy:** a genre that only leads to one other genre is skipped.
+4. **Stay put:** whoever has a place keeps it while more genres come in, as long as
+   it still fits. Only a new time range or your own drag moves somebody.
+5. **Distance:** depth sets the ring; within it a genre you play more sits closer,
+   others farther, each with a small leaning of its own (`leanings` in `layout.ts`).
+   Artists stand in three rows so names have room.
+6. **Tidy:** a genre that only leads to one other genre is skipped.
 
 ## How it looks
 
-Flat and bright: every fill is one solid colour, no gradients or glows.
+Flat and bright: every fill is one solid colour, no gradients or glows. The stars are the
+one exception: some glow, flare or pulse.
 
 - **Family:** its own colour and its own silhouette (`src/data/families.json`):
   spiky for rock, a square for electronic, petals for jazz.
 - **Level:** families have three nested shapes, genres two, artists one light one.
 - **Rare genres** (fewer than 30 artists on Wikidata) are cut crystals with three
-  shards. **A genre with one artist** has that artist as a moon. Both at once
+  shards. **A genre with one artist**, big or small, has that artist as a moon. Both at once
   also sends out a pulse.
-- **Worlds:** seven backgrounds (`src/worlds/`, colours in `src/data/worlds.json`),
+- **Worlds:** three backgrounds: deep space, growth rings and a record (`src/worlds/`, colours in `src/data/worlds.json`),
   each for light and dark, two to four flat tones close to the ground. A new one
   opens out from the middle.
-- **Movement:** shapes turn, beats run out along the trunks, a click sends out a
+- **Trunks:** each family moves the way it sounds (`src/music/trunks.ts`): slow waves
+  for jazz, a jagged line on the beat for hip-hop, strings for classical.
+- **Movement:** everything lands with a small bounce, controls too. Shapes turn, a click sends out a
   ring that knocks the neighbours. "Keep moving" in Settings turns the idle
   movement off; it also stops with reduced motion and when the window is not in use.
-- **Stars:** dots from far away, small Nexis heptagrams when you zoom in.
+- **Stars:** dots from far away, six kinds of Nexis heptagram when you zoom in.
+- **Playing card:** you, the song and a line that moves with the computer's sound.
+  It docks in any corner; Finds share its side, the time range and details take the
+  other, the toolbar makes room. It turns small when the window is.
+
+## Sound
+
+`sound.rs` listens to the default speakers (WASAPI loopback, Windows only) and
+sends eight loudness numbers, low to high, about 45 times a second. The sound
+itself never leaves that function: not kept, not sent, and the microphone is not
+used. It stops when the window is hidden, after three minutes of silence, and
+with "Move with the sound" off. On macOS and Linux the line just sways.
 
 ## Milestones
 
@@ -123,8 +149,8 @@ minutes, and restarting the app does not ask them to sign in again.
 
 ### 3. Worth showing off
 
-- [ ] Growth: play the three ranges as one animation, 1 year to 4 weeks
-- [ ] Highlight what is new and what is fading between ranges
+- [x] Seasons: the three ranges as one film, 1 year to 4 weeks
+- [x] In the film, new artists sprout and are named, the ones who left fall
 - [ ] Export the tree as a poster (PNG)
 - [ ] Final app icon (background and mark colour are still to be chosen)
 
@@ -147,13 +173,17 @@ play counts, and any AI model reading Spotify data (the policy forbids it).
 
 | Command | Arguments | Result |
 |---|---|---|
-| `connection` | | `{ kind: "none" }`, `{ kind: "connected", name }` or `{ kind: "expired", clientId }` |
+| `connection` | | `{ kind: "none", clientId }`, `{ kind: "connected", name, live, playlists, clientId }` or `{ kind: "expired", clientId }` |
 | `connect` | `clientId` | the new connection; opens the browser and waits up to five minutes |
 | `cancel_connect` | | nothing; ends the wait |
 | `disconnect` | | nothing; clears the keychain entry, memory and the genre file |
 | `load_library` | `range` | artists in order, with the genres known so far, and how many are `waiting` |
 | `load_tracks` | `range` | up to 50 top tracks, in memory only |
-| `now_playing` | | the current track, or nothing |
+| `now_playing` | | what is playing (track, episode, advert or own file), if it is on, and how long is left; or nothing |
+| `profile` | | display name and picture |
+| `create_playlist` | `name`, `tracks` | makes a private playlist, returns its address |
+| `listen` | `levels` (a channel) | loudness in eight bands until `stop_listening` |
+| `stop_listening` | | nothing |
 | `last_played` | | the last 50 tracks, newest first, not kept |
 | `about_genre` | `genre` | Wikipedia's first lines and the page address, or nothing |
 | `more_genres` | `range` | a few more genres, and how many are still `waiting`; the window calls it until 0 |

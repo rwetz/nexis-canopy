@@ -27,6 +27,7 @@ import {
   EmptyHeader,
   EmptyTitle,
   fmtShortcut,
+  cn,
   GlassBackdrop,
   GlassScope,
   GlassSegmented,
@@ -60,6 +61,7 @@ import {
   type StageHandle,
   Switch,
   toast,
+  Toaster,
   TitleBar,
   useCommandPaletteShortcut,
   useLoad,
@@ -67,12 +69,19 @@ import {
   useTheme,
   WindowResizeEdges,
 } from "@nexis/design";
+import { AnimatePresence, m } from "motion/react";
 import { AppLogo } from "./AppLogo";
-import { loadGenres, loadLibrary, loadTracks, markWelcomeSeen, readAmbient, readPlacings, readWorld, saveAmbient, savePlacings, saveWorld, welcomeSeen } from "./backend";
-import { ConnectDialog, type Spotify, SpotifySettings, useGenreFill, useLive, useSpotify } from "./Spotify";
-import { Details, Finds, finds, type Knowledge, NowPlaying, schemeOf, WorldPicker } from "./Panels";
+import { BOUNCE, Pop } from "./bounce";
+import { PlayingCard } from "./Card";
+import { CARD, type Corner, CORNERS, DOCK, type Dock } from "./dock";
+import { PlaylistDialog } from "./Playlist";
+import { FilmBar, useFilm } from "./Seasons";
+import { loadGenres, loadLibrary, loadTracks, markWelcomeSeen, readAmbient, readDock, readPlacings, readWorld, saveAmbient, saveDock, savePlacings, saveWorld, welcomeSeen } from "./backend";
+import { ConnectDialog, type Spotify, SpotifySettings, useGenreFill, useLive, useProfile, useSpotify } from "./Spotify";
+import { Details, Finds, finds, type Knowledge, schemeOf, WorldPicker } from "./Panels";
 import { layout, type Placed, ringsOf } from "./music/layout";
 import { Motion } from "./music/motion";
+import { type Sound, useSound } from "./music/sound";
 import { type Focus, type Live, makePalette, type Palette, paint } from "./music/paint";
 import { buildTree, descendants, genreOf, lineage } from "./music/tree";
 import type { GenreTree, Library, Placings, TimeRange } from "./music/types";
@@ -89,7 +98,7 @@ const artistOf = (node: string) => node.slice("artist:".length);
 const HOPS = 16;
 const NO_TRACKS: never[] = [];
 
-type View = { tree: GenreTree; home: Map<string, Placed>; library: Library; know: Knowledge };
+type View = { tree: GenreTree; home: Map<string, Placed>; library: Library; know: Knowledge; placings: Placings };
 
 export default function App() {
   const theme = useTheme();
@@ -103,6 +112,9 @@ export default function App() {
   const [ambient, setAmbient] = useSaved(true, readAmbient, saveAmbient);
   const [world, setWorld] = useSaved("space", readWorld, saveWorld);
   const [placings, setPlacings] = useSaved<Placings>({}, readPlacings, savePlacings);
+  const [dock, setDock] = useSaved<Dock>(DOCK, readDock, saveDock);
+  const [branch, setBranch] = React.useState<string | null>(null);
+  const film = useFilm();
   useCommandPaletteShortcut(() => setPaletteOpen((o) => !o));
 
   const genres = useLoad(loadGenres, []);
@@ -116,6 +128,9 @@ export default function App() {
     () => setPlacings({}),
   );
   const live = useLive(spotify);
+  const me = useProfile(spotify);
+  // whatever Spotify says, the line follows the computer: a new song or a click on the window wakes it after a long silence
+  const sound = useSound(dock.listen && dock.shown, live.playing?.on ? live.playing.track?.id : live.status);
   const fill = useGenreFill(library.state.status === "ready" ? library.state.data : null, range);
   // A load that failed because Spotify ended the sign-in changes the connection too.
   const failed = library.state.status === "error";
@@ -124,13 +139,18 @@ export default function App() {
     if (failed) recheck();
   }, [failed]);
   // Keep the last tree up while the next range loads, so nodes glide between them.
+  const [shown, setShown] = React.useState<View | null>(null);
+  const frame = film.frame;
   const built = React.useMemo<View | null>(() => {
     if (genres.state.status !== "ready" || !fill.library) return null;
     const know = genres.state.data;
-    const tree = buildTree(fill.library.artists, know.taxonomy, know.families, { players: know.players, placings });
-    return { tree, home: layout(tree), library: fill.library, know };
-  }, [genres.state, fill.library, placings]);
-  const [shown, setShown] = React.useState<View | null>(null);
+    const library = frame ? { ...fill.library, artists: frame.artists } : fill.library;
+    // whoever has a place keeps it, unless the listener just moved somebody or it is another library
+    const before = shown && shown.placings === placings && shown.library.source === library.source ? shown.tree : undefined;
+    const tree = buildTree(library.artists, know.taxonomy, know.families, { players: know.players, placings, before });
+    return { tree, home: layout(tree), library, know, placings };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `shown` is only the starting point, not a reason to build again
+  }, [genres.state, fill.library, placings, frame]);
   if (built && built !== shown) setShown(built);
   const state = ((): Load<View> => {
     if (genres.state.status === "error") return genres.state;
@@ -167,13 +187,18 @@ export default function App() {
     if (shown && !moved.current) stage.current?.fit();
   }, [shown]);
 
+  const [flight, setFlight] = React.useState<{ id: string } | null>(null);
   const flyTo = (id: string) => {
     if (!shown?.home.has(id)) return;
     setSelectedId(id);
     moved.current = true;
-    // after the render that opens the details card, so the flight clears it
-    requestAnimationFrame(() => stage.current?.flyTo(branchBounds(shown, id)));
+    setFlight({ id });
   };
+  const fly = React.useEffectEvent((id: string) => shown && stage.current?.flyTo(branchBounds(shown, id)));
+  // after the render that opens the details card, so the flight clears it
+  React.useEffect(() => {
+    if (flight) fly(flight.id);
+  }, [flight]);
 
   const place = (node: string, genre: string | null) => {
     const id = artistOf(node);
@@ -218,10 +243,35 @@ export default function App() {
 
   const scene = React.useMemo<Live>(() => {
     const here = (id: string) => (shown?.tree.nodes.has(`artist:${id}`) ? `artist:${id}` : null);
-    const now = live.track?.artists.map(([id]) => here(id)).find((id) => id) ?? null;
+    const now = (live.playing?.on ? live.playing.track : null)?.artists.map(([id]) => here(id)).find((id) => id) ?? null;
     const trail = (live.recent ?? []).map((t) => t.artists.map(([id]) => here(id)).find((id) => id)).filter((id): id is string => !!id);
-    return { now, trail: trail.filter((id, i) => id !== trail[i - 1]).slice(0, HOPS).reverse() };
-  }, [live.track, live.recent, shown]);
+    return { now, trail: trail.filter((id, i) => id !== trail[i - 1]).slice(0, HOPS).reverse(), fresh: new Set(frame?.fresh) };
+  }, [live.playing, live.recent, shown, frame]);
+
+  const startFilm = () => {
+    setTouring(false);
+    setSelectedId(null);
+    setFindsOpen(false);
+    moved.current = false;
+    film.start();
+  };
+
+  // The card's corner decides where everything else goes: the finds share its side, the time range and the details take the other.
+  const filming = film.loading || !!frame;
+  const main = React.useRef<HTMLElement>(null);
+  const room = useRoom(main);
+  const [vertical, side] = dock.corner.split("-") as ["top" | "bottom", "left" | "right"];
+  const small = dock.compact || room.width < 54 || room.height < 40 || (findsOpen && room.height < 46);
+  const card = dock.shown ? (small ? CARD.small : CARD) : null;
+  const other = side === "left" ? "right" : "left";
+  const low = !!card && vertical === "bottom";
+  const lifted = low && room.width < 64; // no room beside the toolbar
+  const slide = low && !lifted ? (side === "right" ? -1 : 1) * (card.width / 2) : 0;
+  const inset = { [side]: room.unit * (findsOpen ? 19 : card && !small ? (selectedId ? 18.5 : 8) : 1.5), [other]: room.unit * (selectedId ? 21.5 : 1.5), bottom: room.unit * (filming ? 7.75 : 4.5) } as { left: number; right: number; bottom: number };
+  const refit = React.useEffectEvent(() => {
+    if (!moved.current) stage.current?.fit();
+  });
+  React.useEffect(() => refit(), [dock.corner, small, dock.shown, filming, findsOpen]);
 
   return (
     <div data-app-shell className="flex h-full flex-col bg-background text-foreground">
@@ -242,7 +292,7 @@ export default function App() {
           </>
         }
       />
-      <main className="nexis-shell-body relative min-h-0 flex-1 overflow-hidden">
+      <main ref={main} className="nexis-shell-body relative min-h-0 flex-1 overflow-hidden">
         {spotify.account?.kind === "expired" ? (
           <Empty className="absolute inset-0">
             <EmptyHeader>
@@ -281,7 +331,8 @@ export default function App() {
                 }}
                 world={world}
                 live={scene}
-                panel={findsOpen}
+                sound={sound}
+                insets={inset}
                 onPlace={place}
                 ambient={ambient} selectedId={selectedId} onSelect={setSelectedId} onFly={flyTo} />
             )
@@ -289,55 +340,112 @@ export default function App() {
         </DataBoundary>
         )}
         <GlassScope glass>
-          <div className="absolute top-4 left-4 flex items-center gap-row">
-            <GlassSegmented label="Time range" size="sm" value={range} onChange={setRange} segments={RANGES} />
+          <Pop at={other} className={cn("absolute top-4 flex max-w-[calc(100%-2rem)] items-center gap-row", other === "left" ? "left-4" : "right-4 flex-row-reverse")}>
+            {!filming && <GlassSegmented label="Time range" size="sm" value={range} onChange={setRange} segments={RANGES} />}
             {spotify.account?.kind !== "expired" && <SourceNote shown={shown?.library ?? null} loading={library.state.status === "loading"} fill={fill} spotify={spotify} />}
+          </Pop>
+
+          <div className="pointer-events-none absolute inset-x-4 bottom-4 z-20 flex justify-center">
+            <m.div className="pointer-events-auto max-w-full" initial={{ y: 60, x: `${slide}rem` }} animate={{ y: 0, x: `${slide}rem` }} transition={BOUNCE}>
+              <AnimatePresence mode="popLayout" initial={false}>
+                {filming ? (
+                  <Pop key="film">
+                    <FilmBar film={film} />
+                  </Pop>
+                ) : (
+                  <Pop key="tools">
+                    <GlassToolbar aria-label="View">
+                      <GlassToolbarButton icon="zoom-out" aria-label="Zoom out" onClick={() => stage.current?.zoomBy(1 / 1.6)} />
+                      <GlassToolbarButton icon="zoom-in" aria-label="Zoom in" onClick={() => stage.current?.zoomBy(1.6)} />
+                      <GlassToolbarSeparator />
+                      <GlassToolbarButton onClick={fit}>Whole tree</GlassToolbarButton>
+                      <GlassToolbarSeparator />
+                      <GlassToolbarButton icon={touring ? "stop" : "navigate"} active={touring} onClick={() => setTouring(!touring)}>
+                        Tour
+                      </GlassToolbarButton>
+                      <GlassToolbarButton icon="leaf" onClick={startFilm}>
+                        Seasons
+                      </GlassToolbarButton>
+                      <GlassToolbarButton icon="star" active={findsOpen} onClick={() => setFindsOpen(!findsOpen)}>
+                        Finds
+                      </GlassToolbarButton>
+                      {live.may && (
+                        <GlassToolbarButton icon="history" active={!!live.recent} onClick={live.toggleRecent}>
+                          Last plays
+                        </GlassToolbarButton>
+                      )}
+                      <GlassPopover>
+                        <GlassPopoverTrigger asChild>
+                          <GlassToolbarButton icon="shapes">World</GlassToolbarButton>
+                        </GlassPopoverTrigger>
+                        <GlassPopoverContent side="top" className="max-h-[70vh] w-64 overflow-y-auto">
+                          {shown && <WorldPicker value={world} onChange={setWorld} families={shown.know.families} />}
+                        </GlassPopoverContent>
+                      </GlassPopover>
+                    </GlassToolbar>
+                  </Pop>
+                )}
+              </AnimatePresence>
+            </m.div>
           </div>
-          <GlassToolbar aria-label="View" className="absolute bottom-4 left-1/2 -translate-x-1/2">
-            <GlassToolbarButton icon="zoom-out" aria-label="Zoom out" onClick={() => stage.current?.zoomBy(1 / 1.6)} />
-            <GlassToolbarButton icon="zoom-in" aria-label="Zoom in" onClick={() => stage.current?.zoomBy(1.6)} />
-            <GlassToolbarSeparator />
-            <GlassToolbarButton onClick={fit}>Whole tree</GlassToolbarButton>
-            <GlassToolbarSeparator />
-            <GlassToolbarButton icon={touring ? "stop" : "navigate"} active={touring} onClick={() => setTouring(!touring)}>
-              Tour
-            </GlassToolbarButton>
-            <GlassToolbarButton icon="star" active={findsOpen} onClick={() => setFindsOpen(!findsOpen)}>
-              Finds
-            </GlassToolbarButton>
-            {live.may && (
-              <GlassToolbarButton icon="history" active={!!live.recent} onClick={live.toggleRecent}>
-                Last plays
-              </GlassToolbarButton>
+
+          <AnimatePresence>
+            {shown && findsOpen && (
+              <Pop
+                key="finds"
+                at={`${side} ${vertical} ${small}`}
+                className={cn("absolute flex max-w-[calc(100%-2rem)] flex-col", side === "left" ? "left-4" : "right-4")}
+                style={{
+                  top: card && !low ? `${card.height + 2}rem` : "1rem",
+                  maxHeight: `calc(100% - ${(card ? card.height + 2 : 1) + (low ? (lifted ? 4.75 : 1) : 4.75)}rem)`,
+                }}
+              >
+                <Finds tree={shown.tree} onFly={flyTo} onClose={() => setFindsOpen(false)} />
+              </Pop>
             )}
-            <GlassPopover>
-              <GlassPopoverTrigger asChild>
-                <GlassToolbarButton icon="shapes">World</GlassToolbarButton>
-              </GlassPopoverTrigger>
-              <GlassPopoverContent side="top" className="max-h-[70vh] w-72 overflow-y-auto">
-                {shown && <WorldPicker value={world} onChange={setWorld} families={shown.know.families} />}
-              </GlassPopoverContent>
-            </GlassPopover>
-          </GlassToolbar>
-          {shown && findsOpen && <Finds tree={shown.tree} onFly={flyTo} onClose={() => setFindsOpen(false)} />}
-          {live.track && <NowPlaying track={live.track} tree={shown?.tree ?? null} onFly={flyTo} />}
-          {shown && selectedId && (
-            <Details
-              key={selectedId}
-              view={shown}
-              id={selectedId}
-              know={shown.know}
-              tracks={tracks.state.status === "ready" ? tracks.state.data : NO_TRACKS}
-              placed={artistOf(selectedId) in placings}
-              onPlace={place}
-              onFly={flyTo}
-              onClose={() => setSelectedId(null)}
-            />
-          )}
+            {shown && selectedId && shown.tree.nodes.has(selectedId) && (
+              <Pop key="details" at={other} className={cn("absolute top-17 flex max-h-[calc(100%-9rem)] max-w-[calc(100%-2rem)] flex-col", other === "left" ? "left-4" : "right-4")}>
+                <Details
+                  key={selectedId}
+                  view={shown}
+                  id={selectedId}
+                  know={shown.know}
+                  tracks={tracks.state.status === "ready" ? tracks.state.data : NO_TRACKS}
+                  placed={artistOf(selectedId) in placings}
+                  onPlace={place}
+                  onFly={flyTo}
+                  onPlaylist={setBranch}
+                  onClose={() => setSelectedId(null)}
+                />
+              </Pop>
+            )}
+          </AnimatePresence>
+          <AnimatePresence>
+            {dock.shown && (
+              <PlayingCard
+                key="card"
+                live={live}
+                profile={me}
+                sound={sound}
+                tree={shown?.tree ?? null}
+                dock={dock}
+                small={small}
+                lifted={lifted}
+                onDock={(d) => setDock({ ...dock, ...d })}
+                onFly={flyTo}
+                onSignIn={() => spotify.setDialogOpen(true)}
+              />
+            )}
+          </AnimatePresence>
+          {/* Spotify asks to be named wherever its data shows. The card does it; without the card, this. */}
+          {!dock.shown && shown?.library.source === "spotify" && <p className="pointer-events-none absolute bottom-4 left-4 text-caption text-muted-foreground max-lg:bottom-18">Data from Spotify</p>}
         </GlassScope>
       </main>
 
-      <SettingsSheet open={settingsOpen} onOpenChange={setSettingsOpen} spotify={spotify} ambient={ambient} onAmbient={setAmbient} world={shown && <WorldPicker value={world} onChange={setWorld} families={shown.know.families} />} />
+      {branch && shown?.tree.nodes.has(branch) && <PlaylistDialog tree={shown.tree} branch={branch} label={shown.tree.nodes.get(branch)!.label} spotify={spotify} onClose={() => setBranch(null)} />}
+      {/* opposite the card, so a message never lands on it */}
+      <Toaster position={dock.corner === "bottom-right" ? "bottom-left" : "bottom-right"} offset={{ bottom: "4.75rem", left: "1rem", right: "1rem" }} />
+      <SettingsSheet dock={dock} onDock={(d) => setDock({ ...dock, ...d })} open={settingsOpen} onOpenChange={setSettingsOpen} spotify={spotify} ambient={ambient} onAmbient={setAmbient} world={shown && <WorldPicker value={world} onChange={setWorld} families={shown.know.families} />} />
       <ConnectDialog spotify={spotify} />
 
       <Dialog open={welcomeOpen} onOpenChange={(open) => !open && closeWelcome()}>
@@ -384,6 +492,10 @@ export default function App() {
           ...RANGES.map((r) => ({ id: `range-${r.id}`, label: `Show the last ${r.label}`, group: "View", icon: "clock" as const, run: () => setRange(r.id) })),
           { id: "fit", label: "Show the whole tree", group: "View", icon: "expand", shortcut: "0", run: fit },
           { id: "tour", label: "Take the tour", group: "View", icon: "navigate", run: () => setTouring(true) },
+          { id: "seasons", label: "Watch your seasons grow", group: "View", icon: "leaf", run: startFilm },
+          { id: "card", label: dock.shown ? "Hide the playing card" : "Show the playing card", group: "Playing card", icon: "music", run: () => setDock({ ...dock, shown: !dock.shown }) },
+          { id: "card-size", label: dock.compact ? "Make the playing card big" : "Make the playing card small", group: "Playing card", icon: "collapse", run: () => setDock({ ...dock, shown: true, compact: !dock.compact }) },
+          ...CORNERS.map((c) => ({ id: `card-${c.id}`, label: `Playing card: ${c.label.toLowerCase()}`, group: "Playing card", icon: "music" as const, run: () => setDock({ ...dock, shown: true, corner: c.id }) })),
           { id: "finds", label: "Show your finds", group: "View", icon: "star", run: () => setFindsOpen(true) },
           ...WORLDS.map((w) => ({ id: `world-${w.id}`, label: `World: ${w.label}`, group: "View", icon: "shapes" as const, run: () => setWorld(w.id) })),
           { id: "mode", label: "Toggle light / dark", group: "View", icon: "contrast", run: () => theme.setMode(theme.resolvedMode === "dark" ? "light" : "dark") },
@@ -410,6 +522,21 @@ function useSaved<T>(initial: T, read: () => Promise<T>, save: (value: T) => Pro
   return [value, set] as const;
 }
 
+/** How big the shell is, in rem, so the numbers mean the same at every interface size. */
+function useRoom(ref: React.RefObject<HTMLElement | null>) {
+  const [room, setRoom] = React.useState({ width: 80, height: 48, unit: 16 });
+  React.useLayoutEffect(() => {
+    const el = ref.current!;
+    const watch = new ResizeObserver(() => {
+      const unit = parseFloat(getComputedStyle(document.documentElement).fontSize);
+      setRoom({ width: el.clientWidth / unit, height: el.clientHeight / unit, unit });
+    });
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [ref]);
+  return room;
+}
+
 /** Where the picture comes from, and what is still on its way. */
 function SourceNote({ shown, loading, fill, spotify }: { shown: Library | null; loading: boolean; fill: ReturnType<typeof useGenreFill>; spotify: Spotify }) {
   if (!shown) return null;
@@ -427,7 +554,6 @@ function SourceNote({ shown, loading, fill, spotify }: { shown: Library | null; 
     );
   return (
     <>
-      <Badge variant="secondary">Data from Spotify</Badge>
       {fill.waiting > 0 && !fill.stuck && (
         <Badge variant="secondary" role="status">
           Finding genres for {fill.waiting} {fill.waiting === 1 ? "artist" : "artists"}
@@ -470,7 +596,8 @@ function TreeView({
   ambient,
   world,
   live,
-  panel,
+  sound,
+  insets,
   onPlace,
   onMove,
   selectedId,
@@ -483,8 +610,9 @@ function TreeView({
   ambient: boolean;
   world: string;
   live: Live;
-  /** The finds panel covers the left side. */
-  panel: boolean;
+  sound: Sound;
+  /** What floating things cover on each side. */
+  insets: { left: number; right: number; bottom: number };
   /** An artist was dropped on a genre. */
   onPlace: (artistNode: string, genre: string) => void;
   /** The view was dragged, zoomed or steered by hand. */
@@ -542,13 +670,14 @@ function TreeView({
       ref={stage}
       label={`Genre tree with ${view.library.artists.length} artists. Use the command palette to go to a genre or artist.`}
       draw={(ctx, frame) => {
-        const alive = ambient && front && !reduced;
+        // behind another window it rests, unless there is music to move to
+        const alive = ambient && !reduced && (front || !!live.now);
         motion.turning = alive;
         const moving = motion.step(frame.dt, reduced);
         const world = opening.current;
         world.t = reduced ? 1 : Math.min(1, world.t + frame.dt / 0.9);
         const leaving = world.from && world.t < 1 ? { ground: world.from.ground, t: world.t } : null;
-        if (motion.bodies.size === view.tree.nodes.size) paint(ctx, frame, { tree: view.tree, motion, rings, focus, palette, live, leaving });
+        if (motion.bodies.size === view.tree.nodes.size) paint(ctx, frame, { tree: view.tree, motion, rings, focus, palette, live, leaving, beat: reduced ? [] : sound.at(frame.time) });
         return moving || !!leaving || alive;
       }}
       bounds={() => branchBounds(view, view.tree.root)}
@@ -584,7 +713,7 @@ function TreeView({
         if (genre) onPlace(id, genre);
       }}
       zoom={{ min: 0.12, max: 16 }}
-      insets={{ top: 56, bottom: 72, left: panel ? 300 : 24, right: selectedId ? 320 : 24 }}
+      insets={{ top: 56, ...insets }}
     />
     </div>
   );
@@ -609,12 +738,16 @@ function SettingsSheet({
   ambient,
   onAmbient,
   world,
+  dock,
+  onDock,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   spotify: Spotify;
   ambient: boolean;
   onAmbient: (on: boolean) => void;
+  dock: Dock;
+  onDock: (d: Partial<Dock>) => void;
   /** The world picker, once the genres are loaded. */
   world: React.ReactNode;
 }) {
@@ -666,6 +799,33 @@ function SettingsSheet({
             </SettingRow>
             <SettingRow label="Keep moving" htmlFor="ambient" description="Shapes and backgrounds stay alive while you look. Off saves power." className="grid-cols-[1fr_auto]">
               <Switch id="ambient" checked={ambient} onCheckedChange={onAmbient} />
+            </SettingRow>
+          </SettingsGroup>
+          <SettingsGroup title="Playing card">
+            <SettingRow label="Show the card" htmlFor="card-shown" description="You, the song and a line that moves with it. Drag it to any corner." className="grid-cols-[1fr_auto]">
+              <Switch id="card-shown" checked={dock.shown} onCheckedChange={(shown) => onDock({ shown })} />
+            </SettingRow>
+            <SettingRow label="Corner" htmlFor="card-corner" align="stretch" className="grid-cols-1">
+              <Select value={dock.corner} onValueChange={(c) => onDock({ corner: c as Corner })}>
+                <SelectTrigger id="card-corner" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {CORNERS.map((c) => (
+                    <SelectItem key={c.id} value={c.id}>
+                      {c.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </SettingRow>
+            <SettingRow
+              label="Move with the sound"
+              htmlFor="card-listen"
+              description="Follows what your computer plays, on Windows. Only how loud it is, low to high, is measured: nothing is recorded or sent, and the microphone is not used."
+              className="grid-cols-[1fr_auto]"
+            >
+              <Switch id="card-listen" checked={dock.listen} onCheckedChange={(listen) => onDock({ listen })} />
             </SettingRow>
           </SettingsGroup>
         </div>

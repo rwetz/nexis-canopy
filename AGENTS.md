@@ -33,8 +33,15 @@ and backend APIs only behind `IN_TAURI` (use `src/backend.ts`).
   `motion.ts` (springs), `paint.ts` (one frame). The first two are pure and
   tested; put logic there, not in the component. `spelling.ts` matches genre
   names between sources; `shapes.ts` and `sky.ts` draw the silhouettes and stars.
-  Fills are flat solid colours: no gradients, no glows.
-- `src/Panels.tsx`: details card, finds, world picker, now playing.
+  Fills are flat solid colours: no gradients, no glows, except on stars (`sky.ts`).
+  `trunks.ts` is how each family moves; `seasons.ts` the film (pure, tested);
+  `sound.ts` the computer's loudness on springs.
+- `src/Card.tsx`: the playing card, its states (`faceOf`), dragging and the wave.
+  `src/dock.ts` holds its corners and sizes; `App.tsx` moves the rest around it.
+- `src/Seasons.tsx`, `src/Playlist.tsx`: the growth film; a playlist from a branch.
+- `src/bounce.tsx` and the end of `src/styles.css`: the one springy feel. Use `Pop`
+  for anything that opens over the canvas.
+- `src/Panels.tsx`: details card, finds, world picker.
 - `src/worlds/worlds.ts`: the backgrounds. A new one is a painter there and a row in
   `src/data/worlds.json`; keep it flat and quieter than the genres.
 - `src/Spotify.tsx`: the connect dialog, settings rows, and the genre fill loop.
@@ -46,6 +53,7 @@ and backend APIs only behind `IN_TAURI` (use `src/backend.ts`).
 - `src/AppLogo.tsx`: the shared Nexis heptagram in chrome.
 - `src-tauri/src/spotify.rs`, `genres.rs`: sign-in, tokens, top artists, genre
   lookup. No Tauri types; `spotify_test.rs` runs them against a fake server.
+- `src-tauri/src/sound.rs`: loudness of the default speakers in eight bands (Windows).
 - `src-tauri/src/commands.rs`: Rust commands. A new one is three edits: the
   fn with `#[tauri::command]`, its name in `generate_handler![…]` in
   `lib.rs`, and a `call("name")` in the frontend.

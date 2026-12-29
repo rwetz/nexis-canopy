@@ -14,21 +14,29 @@
 
 import type { StageFrame } from "@nexis/design";
 import type { Body, Motion } from "./motion";
-import { WAVE_LIFE } from "./motion";
+import { LEAF_LIFE, WAVE_LIFE } from "./motion";
 import { css, heptagram, light, mix, outline, toRgb } from "./shapes";
 import { orbitOf } from "./layout";
+import { flow } from "./trunks";
 import { type Ground, paintWorld, type WorldId } from "../worlds/worlds";
 import type { Family, GenreTree, TreeNode } from "./types";
 
 export type Theme = { dark: boolean; background: string; text: string; world: WorldId; inks: string[] };
 /** What Spotify says is happening: who plays now, and the last plays as a path, oldest first. */
-export type Live = { now: string | null; trail: string[] };
+export type Live = {
+  now: string | null;
+  trail: string[];
+  /** Artists new in this season: they wear a sprout. */
+  fresh?: ReadonlySet<string>;
+};
 export type Focus = { id: string; lit: Set<string>; also: string[] } | null;
 
 type Tone = "main" | "soft" | "branch" | "ink";
 export type Palette = {
   background: string;
   text: string;
+  /** Names of what is out of focus. */
+  quiet: string;
   ground: Ground;
   orbit: string;
   tones: Map<string, Record<Tone, string> & { dim: string; glint: string }>;
@@ -60,6 +68,7 @@ export function makePalette(families: readonly Family[], theme: Theme): Palette 
   return {
     background: css(back),
     text: css(text),
+    quiet: css(mix(back, text, 0.62)),
     ground: {
       world: theme.world,
       ground: css(back),
@@ -88,9 +97,11 @@ export type Scene = {
   live: Live;
   /** The world being left, while the new one opens over it. `t` runs 0 to 1. */
   leaving: { ground: Ground; t: number } | null;
+  /** How loud the computer is, in bands from low to high, 0 to 1. Empty when Canopy does not listen. */
+  beat: readonly number[];
 };
 
-export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, { tree, motion, rings, focus, palette: p, live, leaving }: Scene) {
+export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, { tree, motion, rings, focus, palette: p, live, leaving, beat }: Scene) {
   const { camera, width, height, fontFamily } = frame;
   const { bodies, clock } = motion;
   const k = camera.k;
@@ -99,19 +110,20 @@ export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, { tree, 
   const right = camera.x + width / 2 / k + margin;
   const top = camera.y - height / 2 / k - margin;
   const bottom = camera.y + height / 2 / k + margin;
-  const lit = (id: string) => !focus || focus.lit.has(id) || focus.also.includes(id);
+  const lit = (id: string) => !focus || focus.lit.has(id) || focus.also.includes(id) || id === motion.drop;
+  const bass = ((beat[0] ?? 0) + (beat[1] ?? 0)) / 2;
   const tone = (n: TreeNode) => p.tones.get(n.family?.id ?? "other")!;
 
   if (leaving) {
-    paintWorld(ctx, frame, clock, leaving.ground);
+    paintWorld(ctx, frame, clock, leaving.ground, bass);
     ctx.save();
     ctx.beginPath();
     const reach = Math.hypot(Math.abs(camera.x) + width / k, Math.abs(camera.y) + height / k);
     ctx.arc(0, 0, reach * leaving.t ** 2, 0, TAU);
     ctx.clip();
-    paintWorld(ctx, frame, clock, p.ground);
+    paintWorld(ctx, frame, clock, p.ground, bass);
     ctx.restore();
-  } else paintWorld(ctx, frame, clock, p.ground);
+  } else paintWorld(ctx, frame, clock, p.ground, bass);
 
   // the way from you to whoever is playing now
   const playing = new Set<string>();
@@ -143,19 +155,16 @@ export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, { tree, 
       for (let i = 1; i < 12; i++) crossed.push(along(a, c, b, i / 12));
       ctx.fillStyle = pass ? (focus ? tone(n).main : tone(n).branch) : tone(n).dim;
       ctx.fill();
-      // beats travelling outward: always on the trunks, everywhere on a lit branch
+      // the genre's own movement: always on the trunks, everywhere on a lit branch
       if (pass && !frame.reducedMotion && (playing.has(n.id) || (n.kind !== "artist" && (n.kind === "family" || focus)))) {
-        const size = Math.max(wide * 0.34, 2 / k);
-        const seed = n.share * 97;
-        const [many, pace] = playing.has(n.id) ? [4, 0.7] : [2, 0.32];
-        for (let i = 0; i < many; i++) {
-          const t = (clock * pace + seed + i / many) % 1;
-          const at = along(a, c, b, t);
-          ctx.beginPath();
-          ctx.arc(at.x, at.y, size * Math.sin(Math.PI * t), 0, TAU);
-          ctx.fillStyle = tone(n).soft;
-          ctx.fill();
-        }
+        ctx.fillStyle = ctx.strokeStyle = tone(n).soft;
+        const loud = playing.has(n.id) ? 0.7 + 0.5 * bass : 0.62;
+        const time = clock * (playing.has(n.id) ? 1.5 : 1) + n.share * 97;
+        flow(ctx, n.family?.id ?? "other", Math.hypot(b.x - a.x, b.y - a.y), wide * 0.8, 1.3 / k, time, loud, (t) => {
+          const u = 1 - t;
+          const [dx, dy] = [u * (c.x - a.x) + t * (b.x - c.x), u * (c.y - a.y) + t * (b.y - c.y)];
+          return { p: along(a, c, b, t), side: { x: -dy, y: dx } };
+        });
       }
     }
   }
@@ -195,10 +204,30 @@ export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, { tree, 
     ctx.stroke();
   }
 
+  for (const l of motion.leaves) {
+    const t = l.age / LEAF_LIFE;
+    const r = l.r * (1 - t) ** 0.6;
+    ctx.save();
+    ctx.translate(l.x, l.y);
+    ctx.rotate(l.angle + l.age * 2.4);
+    ctx.scale(r, r * Math.abs(Math.cos(l.age * 5))); // turning over as it falls
+    ctx.fillStyle = p.tones.get(l.family)!.branch;
+    ctx.fill(p.shapes.get(l.family)!);
+    ctx.restore();
+  }
+
   const visible: { n: TreeNode; b: Body; r: number }[] = [];
   const stamp = (path: Path2D, b: Body, r: number, angle: number, fill: string, rule: CanvasFillRule = "nonzero") => {
     ctx.save();
     ctx.translate(b.x, b.y);
+    // speed pulls a shape long, like something soft
+    const pull = Math.min(0.3, Math.hypot(b.vx, b.vy) / 3200);
+    if (pull > 0.01) {
+      const way = Math.atan2(b.vy, b.vx);
+      ctx.rotate(way);
+      ctx.scale(1 + pull, 1 - pull * 0.6);
+      ctx.rotate(-way);
+    }
     ctx.rotate(angle);
     ctx.scale(r, r);
     ctx.fillStyle = fill;
@@ -223,7 +252,8 @@ export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, { tree, 
     for (const n of tree.nodes.values()) {
       if (n.kind !== kind) continue;
       const b = bodies.get(n.id)!;
-      const r = Math.max(0.01, b.r * (1 + b.pop));
+      // whoever plays now, and the way there, moves with the bass
+      const r = Math.max(0.01, b.r * (1 + b.pop + (playing.has(n.id) || kind === "you" ? bass * 0.16 : 0)));
       if (b.x + r < left || b.x - r > right || b.y + r < top || b.y - r > bottom) continue;
       visible.push({ n, b, r });
       const on = lit(n.id);
@@ -259,7 +289,7 @@ export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, { tree, 
           ctx.stroke();
         }
       }
-      if (n.id === live.now) equalizer(ctx, b, r, clock, c.main, p.background, frame.reducedMotion);
+      if (n.id === live.now) equalizer(ctx, b, b.r, clock, c.main, p.background, frame.reducedMotion, beat);
       if (n.rare) {
         if (n.id === focus?.id) stamp(GEM, b, r * 1.12 + 6 / k, clock * 0.12 + n.share * 40 + TAU / 4, p.text);
         gem(ctx, b, r * 1.12, clock * 0.12 + n.share * 40, on ? [c.main, c.soft, c.branch, c.soft, c.main, c.branch] : Array(6).fill(c.dim), on ? c.glint : c.dim, on ? c.main : c.dim, p.background, clock + n.share * 90);
@@ -292,6 +322,7 @@ export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, { tree, 
         stamp(shape, b, r * 0.62, -angle * 1.6, on ? c.ink : p.background);
         stamp(shape, b, r * 0.36, angle * 2.4, on ? c.soft : c.dim);
       } else if (kind === "genre") stamp(shape, b, r * 0.46, -angle * 1.5, on ? c.ink : p.background);
+      if (kind === "artist" && live.fresh?.has(n.artist!.id)) sprout(ctx, b, r, clock + n.share * 300, c.soft, p.background);
       if (kind === "artist" && on && r * k > 13) {
         ctx.fillStyle = c.ink;
         ctx.font = `700 ${r * 0.62}px ${fontFamily}`;
@@ -304,7 +335,11 @@ export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, { tree, 
 
   // labels last, most important first; one that would land on another waits for more zoom
   const rank = { you: 0, family: 1, genre: 2, artist: 3 };
-  visible.sort((a, b) => Number(b.n.id === focus?.id) - Number(a.n.id === focus?.id) || rank[a.n.kind] - rank[b.n.kind] || b.n.share - a.n.share);
+  // With an artist picked, every genre says its name: it could move to any of them. The one under it and its own always do.
+  const naming = focus ? tree.nodes.get(focus.id)?.kind === "artist" : false;
+  const owner = naming ? tree.nodes.get(focus!.id)!.parent : null;
+  const first = (id: string) => (id === motion.drop ? 3 : id === focus?.id ? 2 : id === owner ? 1 : 0);
+  visible.sort((a, b) => first(b.n.id) - first(a.n.id) || rank[a.n.kind] - rank[b.n.kind] || b.n.share - a.n.share);
   // big nodes are obstacles too: a label never covers another genre
   const solid = visible.filter((v) => v.n.kind !== "artist").map(({ n, b, r }) => ({ id: n.id, box: [b.x - r * 0.75, b.y - r * 0.75, b.x + r * 0.75, b.y + r * 0.75] as Box }));
   for (const v of visible) if (v.n.kind === "artist") for (let i = 0; i < 4; i++) crossed.push(v.b); // an artist counts for four
@@ -314,22 +349,23 @@ export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, { tree, 
   ctx.textBaseline = "top";
   ctx.lineJoin = "round";
   for (const { n, b, r } of visible) {
-    const chosen = n.id === focus?.id;
-    if (!chosen && (b.r * k < (n.solo && n.kind === "genre" ? 5 : LABEL_FROM[n.kind]) || !lit(n.id))) continue;
+    const chosen = first(n.id) > 0;
+    const named = naming && (n.kind === "genre" || n.kind === "family");
+    if (!chosen && !named && (b.r * k < (n.solo && n.kind !== "artist" ? 5 : LABEL_FROM[n.kind]) || !lit(n.id))) continue;
     const size = LABEL_SIZE[n.kind] / k;
     ctx.font = `${n.kind === "artist" ? 500 : n.kind === "family" ? 700 : 600} ${size}px ${fontFamily}`;
     const w = ctx.measureText(n.label).width / 2 + 4 / k;
     const h = size * 1.25;
     const gap = 5 / k;
     // a name stays clear of what circles its node
-    const moon = n.solo && n.kind === "genre" ? bodies.get(n.children[0]) : undefined;
-    const edge = moon ? orbitOf(b.r, moon.r) + moon.r * 0.6 : n.id === live.now ? r * 2.8 : n.rare ? r * 1.5 : r;
+    const moon = n.solo && n.kind !== "artist" ? bodies.get(n.children[0]) : undefined;
+    const edge = moon ? orbitOf(b.r, moon.r) + moon.r * 0.6 : n.id === motion.drop ? b.r * 1.35 + 14 / k : n.id === live.now ? r * 2.8 : n.rare ? r * 1.5 : r;
     // The least crowded that is free; the first wins a tie. Beside a node reads as the neighbour's name, so only families go there.
     const spots: [number, number][] = [
       [b.x, b.y + edge + gap],
       [b.x, b.y - edge - gap - h],
     ];
-    if (n.kind === "family") spots.push([b.x + r + gap + w, b.y - h / 2], [b.x - r - gap - w, b.y - h / 2]);
+    if (n.kind === "family" || named) spots.push([b.x + r + gap + w, b.y - h / 2], [b.x - r - gap - w, b.y - h / 2]);
     const boxAt = ([x, y]: [number, number]): Box => [x - w, y, x + w, y + h];
     const open = spots.filter((s) => {
       const box = boxAt(s);
@@ -349,12 +385,12 @@ export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, { tree, 
     ctx.strokeStyle = p.background;
     ctx.lineWidth = 4 / k;
     ctx.strokeText(n.label, spot[0], spot[1]);
-    ctx.fillStyle = p.text;
+    ctx.fillStyle = chosen || lit(n.id) ? p.text : p.quiet;
     ctx.fillText(n.label, spot[0], spot[1]);
   }
 }
 
-type Pt = { x: number; y: number };
+export type Pt = { x: number; y: number };
 
 const GEM = outline({ kind: "poly", points: 6 });
 /** A cut stone in flat facets. One after another catches the light. */
@@ -407,9 +443,30 @@ function gem(ctx: CanvasRenderingContext2D, b: Body, r: number, angle: number, f
   ctx.restore();
 }
 
-/** Bars around whoever is playing. Made up from the clock: Spotify does not say how a song sounds. */
-function equalizer(ctx: CanvasRenderingContext2D, b: Body, r: number, clock: number, color: string, gap: string, still: boolean) {
+/** Two leaves on an artist who is new this season. */
+function sprout(ctx: CanvasRenderingContext2D, b: Body, r: number, clock: number, color: string, gap: string) {
+  ctx.save();
+  ctx.translate(b.x, b.y - r * 0.9);
+  ctx.rotate(Math.sin(clock * 2.2) * 0.12);
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.quadraticCurveTo(side * r * 0.1, -r * 1.1, side * r * 1.1, -r * 1.15);
+    ctx.quadraticCurveTo(side * r * 1.05, -r * 0.2, 0, 0);
+    ctx.closePath();
+    ctx.strokeStyle = gap;
+    ctx.lineWidth = r * 0.22;
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+/** Bars around whoever is playing: the sound of the computer, or a made-up beat when Canopy does not listen. */
+function equalizer(ctx: CanvasRenderingContext2D, b: Body, r: number, clock: number, color: string, gap: string, still: boolean, beat: readonly number[]) {
   const n = 20;
+  const heard = beat.some((v) => v > 0.01);
   ctx.save();
   ctx.translate(b.x, b.y);
   ctx.beginPath();
@@ -422,7 +479,8 @@ function equalizer(ctx: CanvasRenderingContext2D, b: Body, r: number, clock: num
   ctx.beginPath();
   for (let i = 0; i < n; i++) {
     const a = (i / n) * TAU;
-    const loud = still ? 0.5 : 0.5 + 0.3 * Math.sin(clock * 7 + i * 1.9) + 0.2 * Math.sin(clock * 11.3 + i * 4.1);
+    // low notes at the top, high ones at the bottom, the same on both sides
+    const loud = still ? 0.5 : heard ? 0.1 + 1.1 * (beat[Math.min(beat.length - 1, Math.floor((Math.min(i, n - i) / (n / 2)) * beat.length))] ?? 0) : 0.5 + 0.3 * Math.sin(clock * 7 + i * 1.9) + 0.2 * Math.sin(clock * 11.3 + i * 4.1);
     ctx.moveTo(Math.cos(a) * r * 1.45, Math.sin(a) * r * 1.45);
     ctx.lineTo(Math.cos(a) * r * (1.5 + loud * 1.1), Math.sin(a) * r * (1.5 + loud * 1.1));
   }

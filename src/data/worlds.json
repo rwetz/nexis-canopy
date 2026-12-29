@@ -1,9 +1,5 @@
 [
-  { "id": "space", "label": "Deep space", "dark": null, "light": null },
-  { "id": "rings", "label": "Growth rings", "dark": { "ground": "#1c110a", "text": "#fff1dc", "inks": ["#26180e", "#301f13", "#3b2718"] }, "light": { "ground": "#f8ead2", "text": "#2b1a0c", "inks": ["#f2dfbf", "#ebd3ab", "#e3c696"] } },
-  { "id": "vinyl", "label": "On the record", "dark": { "ground": "#0a0a0c", "text": "#f7f5f2", "inks": ["#131317", "#1c1c22", "#ff4b2b"] }, "light": { "ground": "#f1ece1", "text": "#1d1a16", "inks": ["#e6dfd0", "#d9d0bd", "#ff6a4a"] } },
-  { "id": "tide", "label": "Night tide", "dark": { "ground": "#06162a", "text": "#eaf6ff", "inks": ["#092039", "#0c2b4b", "#10375f", "#144574"] }, "light": { "ground": "#eaf8fa", "text": "#0a2233", "inks": ["#d5f0f4", "#bfe6ee", "#a8dbe7", "#90cfdf"] } },
-  { "id": "contours", "label": "High ground", "dark": { "ground": "#0b1f17", "text": "#f0fbe9", "inks": ["#17382a", "#23503c"] }, "light": { "ground": "#f4f1e4", "text": "#1c2a1c", "inks": ["#ddd9c3", "#c7c2a5"] } },
-  { "id": "mosaic", "label": "Mosaic", "dark": { "ground": "#170d2b", "text": "#fbf3ff", "inks": ["#221440", "#2c1a54", "#3a226c"] }, "light": { "ground": "#fff3ea", "text": "#2b1420", "inks": ["#ffe4d3", "#ffd6bf", "#ffc7a9"] } },
-  { "id": "rays", "label": "Encore", "dark": { "ground": "#250a1f", "text": "#fff2fa", "inks": ["#320f2a", "#3f1435"] }, "light": { "ground": "#fff4c7", "text": "#2f2105", "inks": ["#ffeca0", "#ffe27a"] } }
+  {"id": "space", "label": "Deep space", "dark": null, "light": null},
+  {"id": "rings", "label": "Growth rings", "dark": {"ground": "#1c110a", "text": "#fff1dc", "inks": ["#26180e", "#301f13", "#3b2718"]}, "light": {"ground": "#f8ead2", "text": "#2b1a0c", "inks": ["#f2dfbf", "#ebd3ab", "#e3c696"]}},
+  {"id": "vinyl", "label": "On the record", "dark": {"ground": "#0a0a0c", "text": "#f7f5f2", "inks": ["#131317", "#1c1c22", "#ff4b2b"]}, "light": {"ground": "#f1ece1", "text": "#1d1a16", "inks": ["#e6dfd0", "#d9d0bd", "#ff6a4a"]}}
 ]

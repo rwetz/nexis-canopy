@@ -7,7 +7,7 @@
 <p align="center">Your most-played music as a tree of genres you can fly through. Part of the <a href="https://github.com/rwetz/nexis-design">Nexis</a> family.</p>
 
 <p align="center">
-  <img src="docs/main.png" alt="A tree of genres over dark growth rings: a heptagram in the middle, Rock, Electronic, Hip-hop and others branching out in bright shapes, rare genres as crystals, and genres with one artist circled by a moon">
+  <img src="docs/main.png" alt="A tree of genres over a dark background: a heptagram in the middle, Rock, Electronic, Hip-hop and others branching out in bright shapes, rare genres as crystals, and genres with one artist circled by a moon">
 </p>
 
 **Status:** early. It opens on a sample library, and connecting Spotify is
@@ -17,8 +17,12 @@ built but new. See [the scope](docs/SCOPE.md).
 
 - A radial genre tree: broad genres around you, smaller ones branching off, artists at the ends
 - Rare genres are crystals, and a genre with only one artist has that artist as a moon; Finds lists them all
-- Seven worlds to grow in, from deep space to a spinning record
-- See what is playing now, and run through your last plays
+- Three worlds to grow in: deep space, growth rings and a spinning record
+- A playing card with your picture, the song and a line that moves with your computer's sound (Windows); drag it to any corner
+- Every genre moves the way it sounds: slow waves for jazz, a jagged line for hip-hop
+- Seasons plays your year as a film: what grew, and what fell away
+- Turn any branch into a private playlist
+- Run through your last plays
 - Drag an artist to another genre if it is in the wrong place
 - Every genre explained by Wikipedia, with the genres next door you do not have yet
 - Zoom in to reveal smaller genres, then artists; double-click to fly to a branch
@@ -50,7 +54,8 @@ You need Spotify Premium, and one free app of your own in Spotify's dashboard.
 
 To let a friend use your app entry (up to five people), add them under User
 Management there. Your sign-in stays in your system's keychain. Genres come from
-Wikidata and MusicBrainz, which only see artist IDs. Disconnect deletes everything.
+Wikidata and MusicBrainz, which only see artist IDs. Disconnect deletes
+everything but the client ID, so you never have to paste it again.
 
 ## Development
 

@@ -7,10 +7,11 @@
 use std::sync::Arc;
 
 use serde::Serialize;
-use tauri::State;
+use tauri::{ipc::Channel, State};
 use tauri_plugin_opener::OpenerExt;
 
-use crate::spotify::{About, Connection, GenreStep, Library, Spotify, Track};
+use crate::sound::{Levels, Listener};
+use crate::spotify::{About, Connection, GenreStep, Library, Made, Playing, Profile, Spotify, Track};
 
 #[derive(Serialize)]
 pub struct AppInfo {
@@ -74,7 +75,7 @@ pub async fn load_tracks(spotify: App<'_>, range: String) -> Result<Vec<Track>, 
 }
 
 #[tauri::command]
-pub async fn now_playing(spotify: App<'_>) -> Result<Option<Track>, String> {
+pub async fn now_playing(spotify: App<'_>) -> Result<Option<Playing>, String> {
     work(spotify, |s| s.now_playing()).await
 }
 
@@ -86,4 +87,25 @@ pub async fn last_played(spotify: App<'_>) -> Result<Vec<Track>, String> {
 #[tauri::command]
 pub async fn about_genre(spotify: App<'_>, genre: String) -> Result<Option<About>, String> {
     work(spotify, move |s| s.about_genre(&genre)).await
+}
+
+#[tauri::command]
+pub async fn profile(spotify: App<'_>) -> Result<Profile, String> {
+    work(spotify, |s| s.profile()).await
+}
+
+#[tauri::command]
+pub async fn create_playlist(spotify: App<'_>, name: String, tracks: Vec<String>) -> Result<Made, String> {
+    work(spotify, move |s| s.create_playlist(&name, &tracks)).await
+}
+
+/// Stream how loud the computer is, in bands from low to high.
+#[tauri::command]
+pub fn listen(listener: State<'_, Listener>, levels: Channel<Levels>) -> Result<(), String> {
+    listener.start(move |l| levels.send(l).is_ok())
+}
+
+#[tauri::command]
+pub fn stop_listening(listener: State<'_, Listener>) {
+    listener.stop();
 }

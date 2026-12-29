@@ -6,6 +6,7 @@
 
 mod commands;
 mod genres;
+mod sound;
 mod spotify;
 
 use std::sync::Arc;
@@ -59,10 +60,15 @@ pub fn run() {
             commands::load_tracks,
             commands::now_playing,
             commands::last_played,
-            commands::about_genre
+            commands::about_genre,
+            commands::profile,
+            commands::create_playlist,
+            commands::listen,
+            commands::stop_listening
         ])
         .setup(|app| {
             let genre_file = app.path().app_cache_dir().ok().map(|d| d.join("artist-genres.json"));
+            app.manage(sound::Listener::default());
             app.manage(Arc::new(spotify::Spotify::new(spotify::Hosts::default(), Box::new(spotify::Keychain(app.config().identifier.clone())), genre_file)));
             Ok(())
         })

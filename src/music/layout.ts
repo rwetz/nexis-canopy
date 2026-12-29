@@ -16,7 +16,38 @@ export type Placed = { x: number; y: number; r: number; angle: number };
 const RING = 236;
 const GAP = 12;
 /** The first ring sits further out, to leave room for the big family names. */
-const distance = (depth: number, ring: number) => (depth ? ring * (depth + 0.4) : 0);
+const distance = (depth: number, ring: number, lean = 0) => (depth ? ring * (depth + 0.4 + lean) : 0);
+
+/** 0 to 1 from a name, always the same for the same name. */
+function chance(id: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i++) h = Math.imul(h ^ id.charCodeAt(i), 16777619);
+  return ((h ^ (h >>> 15)) >>> 0) / 2 ** 32;
+}
+
+/**
+ * How far each node sits from its level's ring, in rings: the genres played
+ * most are pulled in and the others drift out, every genre with a leaning of
+ * its own, and what grows on a branch goes along with it. Artists stand in
+ * three rows, so their names have room.
+ */
+function leanings(tree: GenreTree): Map<string, number> {
+  const out = new Map<string, number>([[tree.root, 0]]);
+  const walk = (id: string) => {
+    const kids = tree.nodes.get(id)!.children.map((c) => tree.nodes.get(c)!).filter((c) => !c.drifting);
+    const genres = kids.filter((c) => c.kind !== "artist").sort((a, b) => b.share - a.share || (a.id < b.id ? -1 : 1));
+    const artists = kids.filter((c) => c.kind === "artist");
+    const from = out.get(id)! * 0.7;
+    genres.forEach((c, i) => {
+      const order = genres.length > 1 ? i / (genres.length - 1) - 0.5 : 0; // -0.5 the most played, 0.5 the least
+      out.set(c.id, from + order * 0.3 + (chance(c.id) - 0.5) * 0.24);
+    });
+    artists.forEach((c, i) => out.set(c.id, from + (artists.length > 3 ? [0, 0.22, -0.14][i % 3] : 0) + (chance(c.id) - 0.5) * 0.08));
+    kids.forEach((c) => walk(c.id));
+  };
+  walk(tree.root);
+  return out;
+}
 
 /** How far an only artist circles its genre. */
 export const orbitOf = (genre: number, artist: number) => genre + artist + 20;
@@ -32,17 +63,18 @@ export function radiusOf(n: TreeNode): number {
 export function layout(tree: GenreTree): Map<string, Placed> {
   const out = new Map<string, Placed>();
   const need = new Map<string, number>();
+  const lean = leanings(tree);
   // the slice each branch needs at a given ring size, from the outside in
   const measure = (id: string, ring: number): number => {
     const n = tree.nodes.get(id)!;
     if (n.drifting) return 0;
     let r = radiusOf(n);
-    if (n.solo && n.kind === "genre") {
+    if (n.solo && n.kind !== "artist") {
       const moon = radiusOf(tree.nodes.get(n.children[0])!);
       r = orbitOf(r, moon) + moon;
       need.set(n.children[0], 0);
     }
-    const own = n.depth ? (2 * r + GAP) / distance(n.depth, ring) : 0;
+    const own = n.depth ? (2 * r + GAP) / distance(n.depth, ring, lean.get(id)) : 0;
     const kids = n.solo ? 0 : n.children.reduce((sum, c) => sum + measure(c, ring), 0);
     const slice = Math.max(own, kids);
     need.set(id, slice);
@@ -54,9 +86,9 @@ export function layout(tree: GenreTree): Map<string, Placed> {
   const place = (id: string, from: number, slice: number) => {
     const n = tree.nodes.get(id)!;
     const angle = from + slice / 2;
-    const d = distance(n.depth, ring);
+    const d = distance(n.depth, ring, lean.get(id));
     out.set(id, { x: Math.cos(angle) * d, y: Math.sin(angle) * d, r: radiusOf(n), angle });
-    if (n.solo && n.kind === "genre") {
+    if (n.solo && n.kind !== "artist") {
       const moon = n.children[0];
       const r = radiusOf(tree.nodes.get(moon)!);
       const far = d + orbitOf(radiusOf(n), r);
@@ -94,12 +126,12 @@ export function layout(tree: GenreTree): Map<string, Placed> {
   return out;
 }
 
-/** The radius of each level's orbit, for drawing. */
+/** The middle of each level, for drawing its orbit. */
 export function ringsOf(tree: GenreTree, home: Map<string, Placed>): number[] {
-  const out = new Set<number>();
+  const levels: number[][] = [];
   for (const n of tree.nodes.values()) {
     const p = home.get(n.id)!;
-    if (n.depth && !n.drifting && !(n.solo && n.kind === "artist")) out.add(Math.round(Math.hypot(p.x, p.y)));
+    if (n.depth && !n.drifting && !(n.solo && n.kind === "artist")) (levels[n.depth] ??= []).push(Math.hypot(p.x, p.y));
   }
-  return [...out];
+  return levels.filter(Boolean).map((l) => l.reduce((a, b) => a + b, 0) / l.length);
 }

@@ -50,5 +50,31 @@ export const heptagram = () => {
   path.addPath(new Path2D(MARK), new DOMMatrix().scale(1 / 440).translate(-512, -512));
   return path;
 };
+/** Seven points joined every `skip` steps, as a band `w` wide. With `evenodd` the crossings stay open. */
+function lines(skip: number, w: number, r = 1): Path2D {
+  const path = new Path2D();
+  const at = (i: number) => {
+    const a = ((i * skip) / 7) * TAU - Math.PI / 2;
+    return [Math.cos(a), Math.sin(a)];
+  };
+  // the outer and inner edge of the band: the same star at two sizes
+  const depth = Math.cos((skip * Math.PI) / 7);
+  for (const size of [r, r * (1 - w / depth)]) {
+    for (let i = 0; i < 7; i++) {
+      const [x, y] = at(i);
+      path[i ? "lineTo" : "moveTo"](x * size, y * size);
+    }
+    path.closePath();
+  }
+  return path;
+}
+/** The versions a star can be: the woven mark, both seven-point stars drawn in line, a sharp and a soft solid one, and a star inside a star. */
+export const heptagrams = (): Path2D[] => {
+  const cut = outline({ kind: "star", points: 7, cut: 0.4 });
+  const nested = outline({ kind: "star", points: 7, cut: 0.66 });
+  nested.addPath(outline({ kind: "star", points: 7, cut: 0.66 }), new DOMMatrix().scale(0.72));
+  nested.addPath(outline({ kind: "star", points: 7, cut: 0.4 }), new DOMMatrix().scale(0.46).rotate(180 / 7));
+  return [heptagram(), lines(2, 0.09), lines(3, 0.05), cut, heptagram(), nested];
+};
 /** Its plain silhouette, for when the weave would be a blur. */
 export const heptagramFar = () => outline({ kind: "star", points: 7, cut: 0.62 });

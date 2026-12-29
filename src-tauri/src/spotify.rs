@@ -8,7 +8,8 @@
 //! `cargo test` runs it all against a fake server.
 //!
 //! What is kept where: the refresh token, client ID and display name in the OS
-//! keychain; the artist lists in memory only. Disconnect wipes both.
+//! keychain; the artist lists in memory only. Disconnect wipes both. The client
+//! ID also has an entry of its own that stays, so nobody has to find it twice.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -21,14 +22,16 @@ use std::time::{Duration, Instant};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::genres::GenreBook;
 
-const SCOPE: &str = "user-top-read user-read-recently-played user-read-currently-playing";
+const SCOPE: &str = "user-top-read user-read-recently-played user-read-currently-playing playlist-modify-private";
 /// What "now playing" and "last played" need. Older sign-ins do not have it.
 const LIVE: [&str; 2] = ["user-read-recently-played", "user-read-currently-playing"];
+/// What making a playlist needs.
+const PLAYLISTS: &str = "playlist-modify-private";
 const SIGN_IN_LIMIT: Duration = Duration::from_secs(5 * 60);
 const LIBRARY_LIFE: Duration = Duration::from_secs(60 * 60);
 const PAGE: usize = 50;
@@ -63,6 +66,10 @@ pub trait Vault: Send + Sync {
     fn load(&self) -> Result<Option<Vec<u8>>, String>;
     fn save(&self, secret: &[u8]) -> Result<(), String>;
     fn clear(&self) -> Result<(), String>;
+    /// The client ID used last. It names the listener's own Spotify app and is
+    /// not a secret, so it outlives a disconnect.
+    fn client(&self) -> Option<String>;
+    fn keep_client(&self, id: &str);
 }
 
 /// Named after the app's identifier, so a test build has a sign-in of its own.
@@ -71,6 +78,10 @@ pub struct Keychain(pub String);
 impl Keychain {
     fn entry(&self) -> Result<keyring::Entry, String> {
         keyring::Entry::new(&self.0, "spotify").map_err(Self::explain)
+    }
+    /// The same for every build of Canopy.
+    fn shared() -> Option<keyring::Entry> {
+        keyring::Entry::new("nexis-canopy", "client-id").ok()
     }
     fn explain(e: keyring::Error) -> String {
         format!("Your system's keychain did not answer: {e}")
@@ -95,6 +106,13 @@ impl Vault for Keychain {
             Err(e) => Err(Self::explain(e)),
         }
     }
+    fn client(&self) -> Option<String> {
+        String::from_utf8(Self::shared()?.get_secret().ok()?).ok()
+    }
+    fn keep_client(&self, id: &str) {
+        // losing it only means typing it once more
+        let _ = Self::shared().map(|e| e.set_secret(id.as_bytes()));
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -109,20 +127,30 @@ struct Account {
 }
 
 impl Account {
-    fn live(&self) -> bool {
-        LIVE.iter().all(|s| self.scope.split(' ').any(|have| have == *s))
+    fn may(&self, scope: &str) -> bool {
+        self.scope.split(' ').any(|have| have == scope)
+    }
+    fn connection(self) -> Connection {
+        let (live, playlists) = (LIVE.iter().all(|s| self.may(s)), self.may(PLAYLISTS));
+        Connection::Connected { live, playlists, name: self.name, client_id: self.client_id }
     }
 }
 
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Connection {
-    None,
+    #[serde(rename_all = "camelCase")]
+    None {
+        /// From the last sign-in, if there was one.
+        client_id: Option<String>,
+    },
     #[serde(rename_all = "camelCase")]
     Connected {
         name: Option<String>,
         /// May read what is playing. If not, signing in again adds it.
         live: bool,
+        /// May make private playlists.
+        playlists: bool,
         client_id: String,
     },
     /// Signed out by Spotify. The client ID is kept so signing in again is one click.
@@ -152,6 +180,33 @@ pub struct Track {
     pub artists: Vec<(String, String)>,
     pub album: String,
     pub image: Option<String>,
+    pub url: String,
+}
+
+/// What Spotify is doing right now.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Playing {
+    /// False while paused.
+    pub on: bool,
+    /// "track", "episode", "ad", or "local" for a file of the listener's own.
+    pub kind: String,
+    pub track: Option<Track>,
+    /// Name and artists of a local file.
+    pub title: Option<String>,
+    pub by: Option<String>,
+    /// Milliseconds until the song ends.
+    pub left: Option<u64>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Profile {
+    pub name: Option<String>,
+    pub image: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Made {
     pub url: String,
 }
 
@@ -216,6 +271,7 @@ struct Session {
     access: Option<(String, Instant)>,
     artists: HashMap<String, (Instant, Names)>,
     tracks: HashMap<String, (Instant, Vec<Track>)>,
+    profile: Option<Profile>,
     /// Out of quota: do not ask Spotify again before this.
     blocked_until: Option<Instant>,
 }
@@ -266,9 +322,17 @@ impl Spotify {
 
     pub fn connection(&self) -> Result<Connection, String> {
         Ok(match self.account()? {
-            None => Connection::None,
-            Some(Account { refresh_token: None, client_id, .. }) => Connection::Expired { client_id },
-            Some(a) => Connection::Connected { live: a.live(), name: a.name, client_id: a.client_id },
+            None => Connection::None { client_id: self.vault.client() },
+            Some(a) => {
+                // a sign-in from before the ID was kept
+                if self.vault.client().is_none() {
+                    self.vault.keep_client(&a.client_id);
+                }
+                match a.refresh_token {
+                    None => Connection::Expired { client_id: a.client_id },
+                    Some(_) => a.connection(),
+                }
+            }
         })
     }
 
@@ -325,8 +389,9 @@ impl Spotify {
         }
         let account = Account { client_id: client_id.into(), name, refresh_token: Some(refresh_token), scope: tokens.scope };
         self.store(&account)?;
+        self.vault.keep_client(client_id);
         *session = Session { account: session.account + 1, access: Some((tokens.access_token, tokens.until)), ..Session::default() };
-        Ok(Connection::Connected { live: account.live(), name: account.name, client_id: account.client_id })
+        Ok(account.connection())
     }
 
     pub fn cancel_connect(&self) {
@@ -392,10 +457,66 @@ impl Spotify {
         Ok(tracks)
     }
 
-    /// The song playing right now, if one is.
-    pub fn now_playing(&self) -> Result<Option<Track>, String> {
+    /// What is on right now, playing or paused. `None` when Spotify is not open anywhere.
+    pub fn now_playing(&self) -> Result<Option<Playing>, String> {
         let now = self.get_signed_in(&format!("{}/me/player/currently-playing", self.hosts.api))?;
-        Ok(if now["is_playing"] == true { track(&now["item"]) } else { None })
+        let item = &now["item"];
+        let song = track(item);
+        let kind = match now["currently_playing_type"].as_str() {
+            Some(k @ ("ad" | "episode")) => k,
+            _ if song.is_some() => "track",
+            _ if item["name"].is_string() => "local",
+            _ => return Ok(None),
+        };
+        let local = |v: Option<String>| v.filter(|v| kind == "local" && !v.is_empty());
+        let by: Vec<&str> = item["artists"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str()).collect();
+        Ok(Some(Playing {
+            on: now["is_playing"] == true,
+            kind: kind.into(),
+            title: local(item["name"].as_str().map(str::to_owned)),
+            by: local(Some(by.join(", "))),
+            left: item["duration_ms"].as_u64().zip(now["progress_ms"].as_u64()).map(|(all, at)| all.saturating_sub(at)),
+            track: song,
+        }))
+    }
+
+    /// The listener's name and picture.
+    pub fn profile(&self) -> Result<Profile, String> {
+        let account = {
+            let session = lock(&self.session);
+            if let Some(p) = &session.profile {
+                return Ok(p.clone());
+            }
+            session.account
+        };
+        let me = self.get_signed_in(&format!("{}/me", self.hosts.api))?;
+        let profile = Profile { name: me["display_name"].as_str().map(str::to_owned), image: picture(&me["images"]) };
+        let mut session = lock(&self.session);
+        if session.account == account {
+            session.profile = Some(profile.clone());
+        }
+        Ok(profile)
+    }
+
+    /// Make a private playlist and put the tracks in it.
+    pub fn create_playlist(&self, name: &str, tracks: &[String]) -> Result<Made, String> {
+        let name = name.trim();
+        if name.is_empty() || tracks.is_empty() || !tracks.iter().all(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric())) {
+            return Err("A playlist needs a name and at least one song.".into());
+        }
+        if !self.account()?.is_some_and(|a| a.may(PLAYLISTS)) {
+            return Err("Sign in to Spotify once more to let Canopy make playlists.".into());
+        }
+        let made = self.signed_in(|token| {
+            self.ask(&format!("{}/me/playlists", self.hosts.api), token, Some(&json!({ "name": name, "public": false, "description": "Made with Canopy" })))
+        })?;
+        let id = made["id"].as_str().filter(|id| id.bytes().all(|b| b.is_ascii_alphanumeric())).ok_or("Spotify did not say which playlist it made.")?;
+        for some in tracks.chunks(100) {
+            let uris: Vec<String> = some.iter().map(|t| format!("spotify:track:{t}")).collect();
+            self.signed_in(|token| self.ask(&format!("{}/playlists/{id}/items", self.hosts.api), token, Some(&json!({ "uris": uris }))))
+                .map_err(|e| format!("The playlist is in your Spotify, but not all songs were added. {}", String::from(e)))?;
+        }
+        Ok(Made { url: format!("https://open.spotify.com/playlist/{id}") })
     }
 
     /// The last songs played, newest first. Not kept.
@@ -464,20 +585,24 @@ impl Spotify {
         Ok((account, names))
     }
 
-    /// GET with the current token; on a 401, refresh once and try once more.
     fn get_signed_in(&self, url: &str) -> Result<Value, Fail> {
+        self.signed_in(|token| self.get(url, token))
+    }
+
+    /// Ask with the current token; on a 401, refresh once and try once more.
+    fn signed_in(&self, ask: impl Fn(&str) -> Result<Value, Fail>) -> Result<Value, Fail> {
         if let Some(until) = lock(&self.session).blocked_until {
             if let Some(left) = until.checked_duration_since(Instant::now()) {
                 return Err(out_of_quota(left));
             }
         }
         let first = self.access_token(None)?;
-        match self.get(url, &first) {
+        match ask(&first) {
             Err(Fail::Expired) => {}
             other => return other,
         }
         let second = self.access_token(Some(&first))?;
-        let answer = self.get(url, &second);
+        let answer = ask(&second);
         if matches!(answer, Err(Fail::Expired)) {
             self.sign_out_by_spotify(&second)?;
         }
@@ -569,13 +694,23 @@ impl Spotify {
     }
 
     fn get(&self, url: &str, token: &str) -> Result<Value, Fail> {
+        self.ask(url, token, None)
+    }
+
+    /// A GET, or a POST when there is a `body`.
+    fn ask(&self, url: &str, token: &str, body: Option<&Value>) -> Result<Value, Fail> {
         for tries_left in (0..3).rev() {
-            let mut res = self.http.get(url).header("Authorization", format!("Bearer {token}")).call().map_err(|_| offline())?;
+            let auth = format!("Bearer {token}");
+            let sent = match body {
+                None => self.http.get(url).header("Authorization", auth).call(),
+                Some(body) => self.http.post(url).header("Authorization", auth).content_type("application/json").send(body.to_string()),
+            };
+            let mut res = sent.map_err(|_| offline())?;
             let wait = res.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
             let status = res.status().as_u16();
             let body: Value = res.body_mut().read_json().unwrap_or(Value::Null);
             match status {
-                200 if !body.is_null() => return Ok(body),
+                200 | 201 if !body.is_null() => return Ok(body),
                 204 => return Ok(Value::Null), // nothing is playing
                 401 => return Err(Fail::Expired),
                 403 => return Err(Fail::Refused),

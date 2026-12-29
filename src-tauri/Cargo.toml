@@ -23,3 +23,7 @@ sha2 = "0.10"
 base64 = "0.22"
 getrandom = "0.3"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
+
+# hears what the computer plays (WASAPI loopback)
+[target.'cfg(windows)'.dependencies]
+cpal = "0.18.2"

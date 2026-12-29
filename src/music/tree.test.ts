@@ -7,6 +7,7 @@
 import { describe, expect, it } from "vitest";
 import { layout } from "./layout";
 import { buildTree, lineage, nextDoor, ROOT } from "./tree";
+import { growthFilm } from "./seasons";
 import type { Artist, Family, Taxonomy } from "./types";
 
 const look = { color: "", shape: { kind: "poly", points: 4 } } as const;
@@ -69,10 +70,21 @@ describe("buildTree", () => {
     expect(t.nodes.get("artist:A")!.solo).toBe(true);
     expect(t.nodes.get("genre:indie rock")).toMatchObject({ rare: false, players: 400 });
     expect(t.nodes.get("genre:indie rock")!.solo).toBeUndefined();
+    // a big genre with one artist counts too, but not Elsewhere
+    const big = build(artist("A", "jazz"), artist("B", "gibberish"), artist("C", "indie rock"), artist("D", "indie rock"));
+    expect([big.nodes.get("family:jazz")!.solo, big.nodes.get("family:other")!.solo, big.nodes.get("family:rock")!.solo]).toEqual([true, undefined, undefined]);
     // someone who plays it too, but hangs elsewhere, still means it is not a genre of one
     const two = buildTree([artist("A", "shoegaze"), artist("B", "indie rock", "shoegaze"), artist("C", "indie rock")], taxonomy, families, { players });
     expect(two.nodes.get("genre:shoegaze")!.solo).toBeUndefined();
     expect(nextDoor(build(artist("A", "shoegaze")), taxonomy, players, "shoegaze")).toEqual(["indie rock"]);
+  });
+
+  it("leaves everybody where they are when more genres arrive", () => {
+    const x = artist("X", "shoegaze", "jazz rap");
+    const first = build(x, artist("A", "shoegaze"));
+    const more = [x, artist("A", "shoegaze"), ...["B", "C", "D", "E"].map((n) => artist(n, "jazz rap"))];
+    expect(parentLabel(build(...more), "artist:X")).toBe("Jazz Rap"); // from scratch it would sit here
+    expect(parentLabel(buildTree(more, taxonomy, families, { before: first }), "artist:X")).toBe("Shoegaze");
   });
 
   it("lets the listener have the last word, and keeps artists still being looked up off the branches", () => {
@@ -106,5 +118,16 @@ describe("layout", () => {
         const q = placed.get(b.id)!;
         expect(Math.hypot(p.x - q.x, p.y - q.y)).toBeGreaterThanOrEqual((p.r + q.r) * 0.98);
       }
+  });
+});
+
+describe("growthFilm", () => {
+  it("grows the first season, then drops who left before adding who is new", () => {
+    const [a, b, c, d] = ["A", "B", "C", "D"].map((n) => artist(n, "shoegaze"));
+    const film = growthFilm([[a, b, c], [], [d, a]]);
+    const names = film.map((f) => f.artists.map((x) => x.name).join(""));
+    expect(names).toEqual(["A", "AB", "ABC", "A", "DA"]);
+    expect(film.at(-1)).toMatchObject({ season: 2, fresh: ["D"] });
+    expect(film[2].fresh).toEqual([]);
   });
 });

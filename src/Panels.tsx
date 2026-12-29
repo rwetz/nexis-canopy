@@ -4,7 +4,7 @@
 // ║  2026                                ║
 // ╚══════════════════════════════════════╝
 
-/** What floats over the tree: the details card, the finds, the world picker and what is playing. */
+/** What floats over the tree: the details card, the finds and the world picker. */
 
 import * as React from "react";
 import {
@@ -58,10 +58,11 @@ export function Glyph({ node, className = "size-5" }: { node: TreeNode; classNam
 }
 
 function why(n: TreeNode, tree: GenreTree): string | null {
+  if (n.family?.roots.length === 0 && n.kind === "family") return "Artists land here when nobody has written down a genre for them, or only one Canopy cannot place. Drag them where they belong and Canopy remembers.";
   if (n.drifting) return "Still finding out where they belong. They join the tree as soon as a genre turns up.";
   const parts: string[] = [];
   if (n.rare) parts.push(n.players ? `Rare: Wikidata lists only ${n.players} ${n.players === 1 ? "artist" : "artists"} who play this.` : "Rare: Wikidata lists nobody who plays this.");
-  if (n.solo && n.kind === "genre") parts.push(`${tree.nodes.get(n.children[0])!.label} is your only artist here.`);
+  if (n.solo && n.kind !== "artist") parts.push(`${tree.nodes.get(n.children[0])!.label} is your only artist here.`);
   if (n.solo && n.kind === "artist") parts.push(`Your only ${tree.nodes.get(n.parent!)!.label} artist.`);
   return parts.length ? parts.join(" ") : null;
 }
@@ -74,6 +75,7 @@ export function Details({
   placed,
   onPlace,
   onFly,
+  onPlaylist,
   onClose,
 }: {
   view: Viewed;
@@ -84,6 +86,7 @@ export function Details({
   placed: boolean;
   onPlace: (artistNode: string, genre: string | null) => void;
   onFly: (id: string) => void;
+  onPlaylist: (id: string) => void;
   onClose: () => void;
 }) {
   const { tree, library } = view;
@@ -96,7 +99,7 @@ export function Details({
   const genre = n.kind === "genre" ? genreOf(n) : null;
   const note = why(n, tree);
   return (
-    <GlassPanel className="absolute top-4 right-4 flex max-h-[calc(100%-6rem)] w-76 max-w-[calc(100%-2rem)] flex-col gap-group overflow-y-auto rounded-3xl p-4">
+    <GlassPanel className="flex min-h-0 w-76 max-w-full flex-col gap-group overflow-y-auto rounded-3xl p-4">
       <div className="flex items-center gap-row">
         <Glyph node={n} />
         <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{n.label}</h2>
@@ -161,6 +164,12 @@ export function Details({
         <Button variant="secondary" size="sm" onClick={() => onFly(id)}>
           Fly here
         </Button>
+        {n.kind !== "artist" && library.source === "spotify" && (
+          <Button variant="secondary" size="sm" onClick={() => onPlaylist(id)}>
+            <Icon name="music" size="sm" />
+            Make a playlist
+          </Button>
+        )}
         {n.artist?.url && (
           <Button variant="secondary" size="sm" onClick={() => void openPage(n.artist!.url!)}>
             Open in Spotify
@@ -248,17 +257,17 @@ function Place({ node, tree, know, placed, onPlace }: { node: TreeNode; tree: Ge
 
 /** Everything unusual in the tree: genres hardly anybody plays, and genres with one artist. */
 export function finds(tree: GenreTree): { rare: TreeNode[]; solo: TreeNode[] } {
-  const genres = [...tree.nodes.values()].filter((n) => n.kind === "genre");
+  const genres = [...tree.nodes.values()].filter((n) => n.kind === "genre" || n.kind === "family");
   return {
     rare: genres.filter((n) => n.rare).sort((a, b) => a.players! - b.players!),
-    solo: genres.filter((n) => n.solo && !n.rare).sort((a, b) => a.players! - b.players!),
+    solo: genres.filter((n) => n.solo && !n.rare).sort((a, b) => (a.players ?? Infinity) - (b.players ?? Infinity) || (a.label < b.label ? -1 : 1)),
   };
 }
 
 export function Finds({ tree, onFly, onClose }: { tree: GenreTree; onFly: (id: string) => void; onClose: () => void }) {
   const { rare, solo } = React.useMemo(() => finds(tree), [tree]);
-  const row = (n: TreeNode) => (
-    <Button key={n.id} variant="ghost" size="sm" className="h-auto justify-start py-1.5" onClick={() => onFly(n.id)}>
+  const row = (n: TreeNode, i: number) => (
+    <Button key={n.id} variant="ghost" size="sm" className="canopy-rise h-auto shrink-0 justify-start py-1.5" style={{ animationDelay: `${Math.min(i, 12) * 35}ms` }} onClick={() => onFly(n.id)}>
       <Glyph node={n} />
       <span className="flex min-w-0 flex-1 flex-col items-start">
         <span className="max-w-full truncate">{n.label}</span>
@@ -272,7 +281,7 @@ export function Finds({ tree, onFly, onClose }: { tree: GenreTree; onFly: (id: s
     </Button>
   );
   return (
-    <GlassPanel className="absolute top-18 left-4 flex max-h-[calc(100%-13.5rem)] w-68 max-w-[calc(100%-2rem)] flex-col gap-group overflow-y-auto rounded-3xl p-4">
+    <GlassPanel className="flex min-h-0 w-68 max-w-full flex-col gap-group overflow-y-auto rounded-3xl p-4">
       <div className="flex items-center justify-between gap-inline">
         <h2 className="text-sm font-semibold">Your finds</h2>
         <Button variant="ghost" size="icon-sm" aria-label="Close finds" onClick={onClose}>
@@ -282,12 +291,12 @@ export function Finds({ tree, onFly, onClose }: { tree: GenreTree; onFly: (id: s
       {rare.length + solo.length === 0 && <p className="text-ui text-muted-foreground">Nothing unusual in this time range. Try another one.</p>}
       {rare.length > 0 && (
         <Group title="Rare genres, cut like crystals">
-          <div className="flex flex-col">{rare.map(row)}</div>
+          <div className="flex flex-col">{rare.map((n, i) => row(n, i))}</div>
         </Group>
       )}
       {solo.length > 0 && (
         <Group title="Genres with one artist, circled by a moon">
-          <div className="flex flex-col">{solo.map(row)}</div>
+          <div className="flex flex-col">{solo.map((n, i) => row(n, rare.length + i))}</div>
         </Group>
       )}
     </GlassPanel>
@@ -340,24 +349,5 @@ export function WorldPicker({ value, onChange, families }: { value: string; onCh
         </label>
       ))}
     </div>
-  );
-}
-
-/** The song playing in Spotify, and a way to where its artist grows. */
-export function NowPlaying({ track, tree, onFly }: { track: Track; tree: GenreTree | null; onFly: (id: string) => void }) {
-  const at = track.artists.map(([id]) => `artist:${id}`).find((id) => tree?.nodes.has(id));
-  return (
-    <GlassPanel role="status" className="absolute bottom-4 left-4 flex w-64 items-center gap-row rounded-3xl p-2.5 max-lg:bottom-18">
-      {track.image && <img src={track.image} alt="" className="size-11 shrink-0 rounded-sm" />}
-      <button type="button" className="flex min-w-0 flex-1 flex-col items-start rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label={`Open ${track.name} in Spotify`} onClick={() => void openPage(track.url)}>
-        <span className="max-w-full truncate text-ui font-semibold">{track.name}</span>
-        <span className="max-w-full truncate text-caption text-muted-foreground">{track.artists.map(([, name]) => name).join(", ")}</span>
-      </button>
-      {at && (
-        <Button variant="ghost" size="icon-sm" aria-label="Fly to who is playing" onClick={() => onFly(at)}>
-          <Icon name="location" />
-        </Button>
-      )}
-    </GlassPanel>
   );
 }

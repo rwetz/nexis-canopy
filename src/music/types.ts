@@ -29,6 +29,19 @@ export type Track = {
   url: string;
 };
 
+/** What Spotify is doing right now. */
+export type Playing = {
+  /** False while paused. */
+  on: boolean;
+  kind: "track" | "episode" | "ad" | "local";
+  track: Track | null;
+  /** Name and artists of the listener's own file. */
+  title: string | null;
+  by: string | null;
+  /** Milliseconds until the song ends. */
+  left: number | null;
+};
+
 export type Library = {
   source: "sample" | "spotify";
   /** Most listened first. */
@@ -66,7 +79,7 @@ export type TreeNode = {
   rare?: boolean;
   /** How many artists on Wikidata play this genre or a kind of it. */
   players?: number;
-  /** A genre with a single artist in this library. That artist circles it like a moon, and has it too. */
+  /** A genre, big or small, with a single artist in this library. That artist circles it like a moon, and has it too. */
   solo?: boolean;
   /** An artist whose genres are still being looked up: it drifts on the belt outside the tree. */
   drifting?: boolean;

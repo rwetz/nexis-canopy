@@ -27,8 +27,8 @@ import {
   toast,
   useLoad,
 } from "@nexis/design";
-import { cancelConnect, connect, connection, disconnect, lastPlayed, moreGenres, nowPlaying, openPage } from "./backend";
-import type { Library, TimeRange, Track } from "./music/types";
+import { cancelConnect, connect, connection, disconnect, lastPlayed, moreGenres, nowPlaying, openPage, profile, type Profile } from "./backend";
+import type { Library, Playing, TimeRange, Track } from "./music/types";
 
 const DASHBOARD = "https://developer.spotify.com/dashboard";
 /** Spotify wants a port here but accepts any port at sign-in, so this one is only an example that passes its form. */
@@ -54,7 +54,7 @@ export function useSpotify(onChange: () => void, onLeave: () => void) {
         () => {
           onLeave();
           changed();
-          toast.success("Spotify disconnected", { description: "Everything loaded from it has been deleted." });
+          toast.success("Spotify disconnected", { description: "Everything loaded from it has been deleted. Your client ID is kept, so connecting again is one click." });
         },
         (e: Error) => toast.error("Could not disconnect", { description: e.message }),
       ),
@@ -62,42 +62,94 @@ export function useSpotify(onChange: () => void, onLeave: () => void) {
 }
 export type Spotify = ReturnType<typeof useSpotify>;
 
-const POLL = 10_000;
-/** What is playing, asked for every few seconds while the window is visible, and the last plays on request. */
+/** Spotify has no way to tell an app that the song changed, so it has to be asked. In milliseconds: in front, behind another window, after a failure. */
+const POLL = { front: 5_000, behind: 10_000, failed: 30_000 };
+export type LiveStatus = "off" | "expired" | "ask" | "loading" | "error" | "idle" | "playing";
+
+/** What is playing, asked for while the window can be seen, and the last plays on request. */
 export function useLive(spotify: Spotify) {
-  const may = spotify.account?.kind === "connected" && spotify.account.live;
-  const [track, setTrack] = React.useState<Track | null>(null);
+  const { account } = spotify;
+  const may = account?.kind === "connected" && account.live;
+  const [now, setNow] = React.useState<{ playing: Playing | null; error: string | null } | null>(null);
   const [recent, setRecent] = React.useState<Track[] | null>(null);
+  const [asked, retry] = React.useReducer((n: number) => n + 1, 0);
   React.useEffect(() => {
     if (!may) return;
     let timer = 0;
     let live = true;
+    let failures = 0;
+    let busy = false;
     const ask = async () => {
-      let next = POLL;
-      if (!document.hidden) {
-        try {
-          const now = await nowPlaying();
-          if (live) setTrack((t) => (t?.id === now?.id ? t : now));
-        } catch {
-          next = POLL * 6; // an extra: it tries again later instead of complaining
-          if (live) setTrack(null);
-        }
+      clearTimeout(timer);
+      if (busy || document.hidden) return; // coming back into view asks again
+      busy = true;
+      let next = document.hasFocus() ? POLL.front : POLL.behind;
+      try {
+        const playing = await nowPlaying();
+        if (!live) return;
+        failures = 0;
+        // right after the end of this song, if that is sooner
+        if (playing?.on && playing.left !== null) next = Math.min(next, playing.left + 600);
+        setNow((was) => (was && !was.error && was.playing?.on === playing?.on && was.playing?.kind === playing?.kind && was.playing?.track?.id === playing?.track?.id && was.playing?.title === playing?.title ? was : { playing, error: null }));
+      } catch (e) {
+        if (!live) return;
+        next = POLL.failed;
+        // one missed answer is not worth a word
+        if (++failures > 1) setNow({ playing: null, error: e instanceof Error ? e.message : String(e) });
+        else next = POLL.behind;
+      } finally {
+        busy = false;
       }
-      if (live) timer = window.setTimeout(ask, next);
+      timer = window.setTimeout(ask, next);
     };
     void ask();
+    const back = () => void ask();
+    document.addEventListener("visibilitychange", back);
+    window.addEventListener("focus", back);
     return () => {
       live = false;
       clearTimeout(timer);
-      setTrack(null);
+      document.removeEventListener("visibilitychange", back);
+      window.removeEventListener("focus", back);
+      setNow(null);
       setRecent(null);
     };
-  }, [may]);
+  }, [may, asked]);
   const toggleRecent = () => {
     if (recent) return setRecent(null);
     lastPlayed().then(setRecent, (e: Error) => toast.error("Could not load your last plays", { description: e.message }));
   };
-  return { may, track, recent, toggleRecent };
+  const status: LiveStatus = !account ? (spotify.error ? "error" : "loading") : account.kind === "none" ? "off" : account.kind === "expired" ? "expired" : !account.live ? "ask" : !now ? "loading" : now.error ? "error" : now.playing ? "playing" : "idle";
+  return {
+    may,
+    status,
+    playing: now?.playing ?? null,
+    error: now?.error ?? spotify.error,
+    retry: () => {
+      if (spotify.error) spotify.reload();
+      retry();
+    },
+    recent,
+    toggleRecent,
+  };
+}
+export type Live = ReturnType<typeof useLive>;
+
+/** The listener's name and picture. The name alone until, or unless, Spotify answers. */
+export function useProfile(spotify: Spotify): Profile | null {
+  const name = spotify.account?.kind === "connected" ? spotify.account.name : null;
+  const connected = spotify.account?.kind === "connected";
+  const [me, setMe] = React.useState<Profile | null>(null);
+  React.useEffect(() => {
+    if (!connected) return;
+    let live = true;
+    profile().then((p) => live && setMe(p), () => {});
+    return () => {
+      live = false;
+      setMe(null);
+    };
+  }, [connected]);
+  return connected ? { name: me?.name ?? name, image: me?.image ?? null } : null;
 }
 
 /** Seconds to wait after each failure in a row. After the last one, a button. */
@@ -166,7 +218,10 @@ export function ConnectDialog({ spotify }: { spotify: Spotify }) {
 }
 
 function ConnectForm({ spotify }: { spotify: Spotify }) {
-  const [clientId, setClientId] = React.useState(spotify.account && "clientId" in spotify.account ? spotify.account.clientId : "");
+  const saved = spotify.account?.clientId ?? "";
+  const [clientId, setClientId] = React.useState(saved);
+  // with a client ID from last time there is nothing to fill in
+  const [steps, setSteps] = React.useState(!saved);
   const [phase, setPhase] = React.useState<"form" | "waiting">("form");
   const [error, setError] = React.useState<string | null>(null);
   const waiting = React.useRef(false);
@@ -216,6 +271,31 @@ function ConnectForm({ spotify }: { spotify: Spotify }) {
             }}
           >
             Cancel
+          </Button>
+        </DialogFooter>
+      </>
+    );
+
+  if (!steps)
+    return (
+      <>
+        <DialogHeader>
+          <DialogTitle>Sign in to Spotify</DialogTitle>
+          <DialogDescription>Canopy remembers your client ID, so this is all there is to it. It reads your top artists and songs and what you play, and may make private playlists when you ask.</DialogDescription>
+        </DialogHeader>
+        {error && (
+          <Alert variant="destructive">
+            <Icon name="alert-circle" />
+            <AlertTitle>Not connected</AlertTitle>
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )}
+        <DialogFooter>
+          <Button variant="ghost" onClick={() => setSteps(true)}>
+            Use another client ID
+          </Button>
+          <Button variant="brand" onClick={() => void start()}>
+            Sign in with Spotify
           </Button>
         </DialogFooter>
       </>
@@ -293,7 +373,7 @@ export function SpotifySettings({ spotify }: { spotify: Spotify }) {
   const text = error
     ? error
     : account?.kind === "connected"
-      ? `Connected${account.name ? ` as ${account.name}` : ""}. Disconnecting deletes everything loaded from Spotify.`
+      ? `Your tree is grown from Spotify data${account.name ? `, signed in as ${account.name}` : ""}. Disconnecting deletes everything loaded from it.`
       : account?.kind === "expired"
         ? "Spotify has signed Canopy out. Sign in again to see your tree."
         : "You are looking at a sample library.";
@@ -318,8 +398,8 @@ export function SpotifySettings({ spotify }: { spotify: Spotify }) {
           )}
         </div>
       </SettingRow>
-      {account?.kind === "connected" && !account.live && (
-        <SettingRow label="What you are playing" description="Sign in once more to let Canopy read the current song and your last 50 plays. It only reads." align="stretch" className="grid-cols-1">
+      {account?.kind === "connected" && !(account.live && account.playlists) && (
+        <SettingRow label="More from Spotify" description={`Sign in once more to ${[!account.live && "show the current song and your last plays", !account.playlists && "make private playlists when you ask"].filter(Boolean).join(", and to ")}.`} align="stretch" className="grid-cols-1">
           <Button variant="secondary" size="sm" className="justify-self-start" onClick={() => spotify.setDialogOpen(true)}>
             Allow
           </Button>

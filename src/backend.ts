@@ -1,6 +1,7 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { IN_TAURI } from "@nexis/design";
-import type { Artist, Family, Library, Placings, Players, Taxonomy, TimeRange, Track } from "./music/types";
+import { DOCK, type Dock } from "./dock";
+import type { Artist, Family, Library, Placings, Players, Playing, Taxonomy, TimeRange, Track } from "./music/types";
 
 /**
  * Call a Rust command. In a browser (no Tauri) it resolves `fallback` when one
@@ -22,10 +23,10 @@ export async function call<T>(command: string, args?: Record<string, unknown>, f
 export type AppInfo = { name: string; version: string };
 export const appInfo = () => call<AppInfo>("app_info", undefined, { name: "browser", version: "0.0.0" });
 
-/** `live`: may read what is playing. Expired: Spotify ended the sign-in (it does after 180 days), and one click renews it. */
-export type Connection = { kind: "none" } | { kind: "connected"; name: string | null; live: boolean; clientId: string } | { kind: "expired"; clientId: string };
+/** `live`: may read what is playing. `playlists`: may make private ones. `clientId` is remembered even after a disconnect. Expired: Spotify ended the sign-in (it does after 180 days), and one click renews it. */
+export type Connection = { kind: "none"; clientId: string | null } | { kind: "connected"; name: string | null; live: boolean; playlists: boolean; clientId: string } | { kind: "expired"; clientId: string };
 
-export const connection = () => call<Connection>("connection", undefined, { kind: "none" });
+export const connection = () => call<Connection>("connection", undefined, { kind: "none", clientId: null });
 /** Opens the browser and resolves once Spotify has answered. */
 export const connect = (clientId: string) => call<Connection>("connect", { clientId });
 export const cancelConnect = () => call<void>("cancel_connect");
@@ -46,7 +47,22 @@ export const moreGenres = (range: TimeRange) => call<{ genres: Record<string, st
 
 /** The songs played most in a time range. The sample has none. */
 export const loadTracks = (range: TimeRange) => call<Track[]>("load_tracks", { range }, []);
-export const nowPlaying = () => call<Track | null>("now_playing", undefined, null);
+export const nowPlaying = () => call<Playing | null>("now_playing", undefined, null);
+export type Profile = { name: string | null; image: string | null };
+export const profile = () => call<Profile>("profile");
+/** Makes a private playlist in the listener's Spotify. Only ever call this from a button that says so. */
+export const createPlaylist = (name: string, tracks: string[]) => call<{ url: string }>("create_playlist", { name, tracks });
+/** How loud the computer is, about 45 times a second, until the returned function is called. Without the desktop app, or off Windows, nothing arrives. */
+export function hear(onLevels: (levels: number[]) => void): () => void {
+  if (!IN_TAURI) return () => {};
+  const levels = new Channel<number[]>();
+  levels.onmessage = onLevels;
+  call<void>("listen", { levels }).catch(() => {});
+  return () => {
+    levels.onmessage = () => {};
+    call<void>("stop_listening").catch(() => {});
+  };
+}
 /** Newest first. */
 export const lastPlayed = () => call<Track[]>("last_played", undefined, []);
 /** Wikipedia's first lines on a genre. */
@@ -100,3 +116,7 @@ export const saveWorld = (id: string) => saveSetting("world", id);
 /** Artists the listener put on a genre by hand. Cleared on Disconnect. */
 export const readPlacings = () => readSetting<Placings>("placings", {});
 export const savePlacings = (p: Placings) => saveSetting("placings", p);
+
+/** The playing card: its corner, size and whether it is there at all. */
+export const readDock = () => readSetting<Partial<Dock>>("card", {}).then((d) => ({ ...DOCK, ...d }));
+export const saveDock = (d: Dock) => saveSetting("card", d);

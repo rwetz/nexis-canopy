@@ -14,7 +14,7 @@ use super::*;
 const CLIENT: &str = "0123456789abcdef0123456789abcdef";
 
 #[derive(Clone, Default)]
-struct Memory(Arc<Mutex<Option<Vec<u8>>>>);
+struct Memory(Arc<Mutex<Option<Vec<u8>>>>, Arc<Mutex<Option<String>>>);
 
 impl Vault for Memory {
     fn load(&self) -> Result<Option<Vec<u8>>, String> {
@@ -27,6 +27,12 @@ impl Vault for Memory {
     fn clear(&self) -> Result<(), String> {
         *lock(&self.0) = None;
         Ok(())
+    }
+    fn client(&self) -> Option<String> {
+        lock(&self.1).clone()
+    }
+    fn keep_client(&self, id: &str) {
+        *lock(&self.1) = Some(id.into());
     }
 }
 
@@ -108,7 +114,7 @@ fn saved(refresh: &str) -> Memory {
 }
 
 fn connected() -> Connection {
-    Connection::Connected { name: Some("Test".into()), live: true, client_id: CLIENT.into() }
+    Connection::Connected { name: Some("Test".into()), live: true, playlists: true, client_id: CLIENT.into() }
 }
 
 #[test]
@@ -136,7 +142,7 @@ fn signs_in_fills_the_tree_and_forgets_it_all() {
     let file = std::env::temp_dir().join(format!("canopy-test-{}/genres.json", std::process::id()));
     let vault = Memory::default();
     let s = app(&base, &vault, Some(file.clone()));
-    assert_eq!(s.connection().unwrap(), Connection::None);
+    assert_eq!(s.connection().unwrap(), Connection::None { client_id: None });
     assert_eq!(s.connect(CLIENT, agree).unwrap(), connected());
 
     let library = s.library("short_term").unwrap();
@@ -159,7 +165,8 @@ fn signs_in_fills_the_tree_and_forgets_it_all() {
     assert_eq!((again.genres.waiting(&all), asked()), (0, before));
 
     s.disconnect().unwrap();
-    assert_eq!(s.connection().unwrap(), Connection::None);
+    // all gone but the client ID, so signing in again is one click
+    assert_eq!(s.connection().unwrap(), Connection::None { client_id: Some(CLIENT.into()) });
     assert!(vault.load().unwrap().is_none() && !file.exists());
     let _ = std::fs::remove_dir(file.parent().unwrap());
 }
@@ -183,12 +190,16 @@ fn keeps_the_new_refresh_token_and_notices_the_end_of_a_sign_in() {
 
 #[test]
 fn reads_what_is_playing_and_explains_a_genre() {
-    let song = r#"{"id":"t1","name":"Song","artists":[{"id":"a1","name":"Known"}],"album":{"name":"Album","images":[{"url":"big","width":640},{"url":"mid","width":300},{"url":"small","width":64}]}}"#;
-    let playing = std::sync::atomic::AtomicBool::new(true);
+    let song = r#"{"id":"t1","name":"Song","duration_ms":5000,"artists":[{"id":"a1","name":"Known"}],"album":{"name":"Album","images":[{"url":"big","width":640},{"url":"mid","width":300},{"url":"small","width":64}]}}"#;
+    let asked = AtomicU64::new(0);
     let (base, _) = serve(move |r| match r {
         _ if r.contains("/api/token") => token(1),
-        _ if r.contains("currently-playing") && playing.swap(false, Ordering::SeqCst) => ok(&format!(r#"{{"is_playing":true,"item":{song}}}"#)),
-        _ if r.contains("currently-playing") => (204, "", String::new()),
+        _ if r.contains("currently-playing") => match asked.fetch_add(1, Ordering::SeqCst) {
+            0 => ok(&format!(r#"{{"is_playing":true,"progress_ms":1000,"currently_playing_type":"track","item":{song}}}"#)),
+            1 => ok(r#"{"is_playing":false,"currently_playing_type":"track","item":{"id":null,"name":"Mine","artists":[{"id":null,"name":"Me"}]}}"#),
+            2 => ok(r#"{"is_playing":true,"currently_playing_type":"ad","item":null}"#),
+            _ => (204, "", String::new()),
+        },
         // a file of the listener's own has no ID
         _ if r.contains("recently-played") => ok(&format!(r#"{{"items":[{{"track":{song}}},{{"track":{{"id":null,"name":"Mine","artists":[]}}}}]}}"#)),
         _ if r.contains("/wiki/rage_music") => {
@@ -198,8 +209,13 @@ fn reads_what_is_playing_and_explains_a_genre() {
         _ => (404, "", "{}".into()),
     });
     let s = app(&base, &saved("refresh0"), None);
-    let now = s.now_playing().unwrap().unwrap();
+    let first = s.now_playing().unwrap().unwrap();
+    assert_eq!((first.on, first.kind.as_str(), first.left), (true, "track", Some(4000)));
+    let now = first.track.unwrap();
     assert_eq!((now.name.as_str(), now.image.as_deref()), ("Song", Some("mid")));
+    let own = s.now_playing().unwrap().unwrap();
+    assert_eq!((own.on, own.kind.as_str(), own.title.as_deref(), own.by.as_deref()), (false, "local", Some("Mine"), Some("Me")));
+    assert_eq!(s.now_playing().unwrap().unwrap().kind, "ad");
     assert_eq!(s.now_playing().unwrap(), None);
     assert_eq!(s.last_played().unwrap(), [now]);
     assert!(s.about_genre("rage").unwrap().unwrap().text.contains("trap"));
@@ -241,4 +257,26 @@ fn cancel_and_decline_leave_nothing_behind() {
     });
     assert_eq!(cancelled.unwrap_err(), CANCELLED);
     assert!(vault.load().unwrap().is_none());
+}
+
+#[test]
+fn makes_a_private_playlist_only_when_allowed() {
+    let (base, log) = serve(|r| match r {
+        _ if r.contains("/api/token") => token(1),
+        _ if r.starts_with("POST /me/playlists ") => (201, "", r#"{"id":"p1"}"#.into()),
+        _ if r.starts_with("POST /playlists/p1/items ") => (201, "", r#"{"snapshot_id":"x"}"#.into()),
+        _ => (404, "", "{}".into()),
+    });
+    let songs = ["t1".to_string(), "t2".into()];
+    // a sign-in from before playlists existed: nothing is sent
+    assert!(app(&base, &saved("refresh0"), None).create_playlist("Dub", &songs).unwrap_err().contains("once more"));
+    assert!(lock(&log).is_empty());
+
+    let vault = saved("refresh0");
+    vault.save(format!(r#"{{"client_id":"{CLIENT}","name":"Test","refresh_token":"refresh0","scope":"{SCOPE}"}}"#).as_bytes()).unwrap();
+    let s = app(&base, &vault, None);
+    assert_eq!(s.create_playlist(" Dub ", &songs).unwrap().url, "https://open.spotify.com/playlist/p1");
+    let sent = lock(&log).clone();
+    assert!(sent.iter().any(|r| r.contains(r#""name":"Dub""#) && r.contains(r#""public":false"#)));
+    assert!(sent.iter().any(|r| r.contains(r#"["spotify:track:t1","spotify:track:t2"]"#)));
 }

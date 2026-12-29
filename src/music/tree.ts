@@ -33,11 +33,16 @@ export const titleCase = (s: string) =>
 /** The genre a node stands for, as the taxonomy spells it. */
 export const genreOf = (n: TreeNode): string | null => (n.kind === "genre" ? n.id.slice("genre:".length) : n.kind === "family" ? (n.family?.roots[0] ?? null) : null);
 
+/**
+ * `before` is the tree on screen: whoever already has a place in it that still
+ * fits keeps it. Without that, each batch of genres that arrives could tip the
+ * balance and send artists hopping between branches.
+ */
 export function buildTree(
   artists: readonly Artist[],
   known: Taxonomy,
   families: readonly Family[],
-  { players = {}, placings = {} }: { players?: Players; placings?: Placings } = {},
+  { players = {}, placings = {}, before }: { players?: Players; placings?: Placings; before?: GenreTree } = {},
 ): GenreTree {
   const taxonomy = grow(known, families, artists.flatMap((a) => a.genres));
   const rootOf = new Map(families.flatMap((f) => f.roots.map((r) => [r, f] as const)));
@@ -71,6 +76,9 @@ export function buildTree(
   // the best-supported broader genre; ties go to the more specific, then A to Z
   const parentOf = memo((g: string): string | null => {
     if (rootOf.has(g)) return null;
+    const was = before?.nodes.get(genreId(g))?.parent;
+    const kept = was && genreOf(before!.nodes.get(was)!);
+    if (kept && taxonomy[g]?.includes(kept)) return kept;
     return [...(taxonomy[g] ?? [])].sort((a, b) => (support.get(b) ?? 0) - (support.get(a) ?? 0) || depthOf(b) - depthOf(a) || (a < b ? -1 : 1))[0] ?? null;
   });
 
@@ -99,7 +107,9 @@ export function buildTree(
       attach({ id: artistId(artist), kind: "artist", label: artist.name, family: null, parent: ROOT, artist: { ...artist, rank: i + 1 } }).drifting = true;
       return;
     }
-    const home = placings[artist.id] ?? [...genresOf[i]].sort((a, b) => score(b) - score(a) || (a < b ? -1 : 1))[0];
+    const was = before?.nodes.get(artistId(artist))?.parent;
+    const kept = was ? genreOf(before!.nodes.get(was)!) : null;
+    const home = placings[artist.id] ?? (kept && genresOf[i].includes(kept) ? kept : null) ?? [...genresOf[i]].sort((a, b) => score(b) - score(a) || (a < b ? -1 : 1))[0];
     const parent = home ? genreNode(home) : familyNode(other);
     const node = attach({ id: artistId(artist), kind: "artist", label: artist.name, family: parent.family, parent: parent.id, artist: { ...artist, rank: i + 1 } });
     for (let up: TreeNode | undefined = node; up; up = up.parent ? nodes.get(up.parent) : undefined) {
@@ -140,9 +150,10 @@ export function buildTree(
   const crowd = new Map<string, number>();
   for (const [g, n] of Object.entries(players)) for (const x of [g, ...above(g)]) add(crowd, x, n);
   for (const n of nodes.values()) {
-    if (n.kind !== "genre") continue;
-    n.players = crowd.get(genreOf(n)!) ?? 0;
-    n.rare = Object.keys(players).length > 0 && n.players < RARE;
+    if (n.kind === "genre") {
+      n.players = crowd.get(genreOf(n)!) ?? 0;
+      n.rare = Object.keys(players).length > 0 && n.players < RARE;
+    } else if (n.kind !== "family" || n.family === other) continue;
     const only = n.children.length === 1 ? nodes.get(n.children[0])! : null;
     if (only?.kind === "artist" && !artists.some((a) => artistId(a) !== only.id && nodes.get(artistId(a))!.also.includes(n.id))) n.solo = only.solo = true;
   }

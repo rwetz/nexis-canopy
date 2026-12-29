@@ -12,3 +12,48 @@
 
 /* App-specific rules only below this line. Anything general belongs
  * upstream in @nexis/design. */
+
+/* ── Bounce ──────────────────────────────────────────────────────────────
+ * The tree is all springs, so the controls are too: the same curve, one soft
+ * overshoot, on everything that is pressed, switched or opened. */
+:root {
+  --bounce: linear(0, 0.152, 0.481, 0.824, 1.079, 1.21, 1.23, 1.178, 1.096, 1.021, 0.969, 0.947, 0.949, 0.964, 0.983, 0.999, 1.009, 1.013, 1.011, 1.007, 1.003, 0.999, 0.997, 0.997, 0.998, 0.999, 1, 1, 1);
+}
+@keyframes canopy-rise {
+  from { opacity: 0; translate: 0 14px; scale: 0.94; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :is([data-slot="button"], [data-slot="glass-toolbar-button"], [data-slot="switch"], [data-slot="checkbox"], [data-slot="select-trigger"]) {
+    transition: scale 620ms var(--bounce), background-color 120ms, color 120ms, box-shadow 120ms;
+  }
+  :is([data-slot="button"], [data-slot="glass-toolbar-button"], [data-slot="switch"]):hover { scale: 1.035; }
+  :is([data-slot="button"], [data-slot="glass-toolbar-button"], [data-slot="switch"], [data-slot="checkbox"], [data-slot="select-trigger"]):active { scale: 0.92; transition-duration: 90ms; }
+  :is([data-slot="button"], [data-slot="glass-toolbar-button"]) > svg { transition: rotate 700ms var(--bounce), scale 700ms var(--bounce); }
+  :is([data-slot="button"], [data-slot="glass-toolbar-button"]):hover > svg { rotate: -9deg; scale: 1.14; }
+  /* opening only: closing stays quick */
+  :is([data-slot="glass-popover-content"], [data-slot="dialog-content"], [data-slot="glass-dialog-content"], [data-slot="select-content"], [data-slot="glass-panel"]):not([data-state="closed"]) {
+    animation-duration: 560ms;
+    animation-timing-function: var(--bounce);
+    --tw-enter-scale: 0.86;
+  }
+  .canopy-rise { animation: canopy-rise 640ms var(--bounce) backwards; }
+}
+
+/* ── Glass ───────────────────────────────────────────────────────────────
+ * The Glass setting styles the window's own backdrop, which this app's canvas
+ * covers. Its choices are given to what floats over the canvas instead. */
+html[data-glass-chrome="clear"] {
+  --glass-base: color-mix(in oklab, var(--popover) 12%, transparent);
+  --glass-edge: color-mix(in oklab, var(--foreground) 22%, transparent);
+}
+html[data-glass-chrome="frosted"] { --glass-base: color-mix(in oklab, color-mix(in oklab, var(--popover) 82%, var(--foreground)) 58%, transparent); }
+html[data-glass-chrome="tinted"] { --glass-base: color-mix(in oklab, color-mix(in oklab, var(--popover) 72%, var(--brand)) 72%, transparent); }
+html:not([data-glass-chrome]) { --glass-base: color-mix(in oklab, var(--popover) 90%, var(--foreground)); }
+/* !important: the bend is an inline backdrop-filter, and it always blurs by 3px */
+html[data-glass-chrome="clear"] [data-app-shell] :is([data-slot="glass-toolbar"], [data-slot="glass-segmented"]) { backdrop-filter: blur(1px) saturate(1.3) !important; }
+html[data-glass-chrome="clear"] [data-app-shell] [data-slot="glass-panel"] {
+  backdrop-filter: blur(7px) saturate(1.3) !important; /* text is read here */
+  background-color: color-mix(in oklab, var(--popover) 38%, transparent);
+}
+html[data-glass-chrome="frosted"] [data-app-shell] :is([data-slot="glass-toolbar"], [data-slot="glass-segmented"], [data-slot="glass-panel"]) { backdrop-filter: blur(28px) saturate(1.6) !important; }
+html:not([data-glass-chrome]) [data-app-shell] :is([data-slot="glass-toolbar"], [data-slot="glass-segmented"], [data-slot="glass-panel"]) { backdrop-filter: none !important; }

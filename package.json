@@ -18,7 +18,7 @@
     "taxonomy": "node scripts/build-taxonomy.mjs"
   },
   "dependencies": {
-    "@nexis/design": "file:../nexis-design",
+    "@nexis/design": "github:rwetz/nexis-design#semver:^0.7.5",
     "@fontsource-variable/geist-mono": "^5.3.0",
     "@fontsource-variable/inter": "^5.3.0",
     "@phosphor-icons/react": "^2.1.10",

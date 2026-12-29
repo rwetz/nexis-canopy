@@ -23,6 +23,8 @@ sha2 = "0.10"
 base64 = "0.22"
 getrandom = "0.3"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
+# Nexis Hub's shared look (nexis-design docs/FAMILY.md).
+nexis-family = { git = "https://github.com/rwetz/nexis-design", rev = "d3cd6d523efe8117b1bb52615506691b92a6ee28", features = ["tauri"] }
 
 # hears what the computer plays (WASAPI loopback)
 [target.'cfg(windows)'.dependencies]

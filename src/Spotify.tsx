@@ -27,8 +27,8 @@ import {
   toast,
   useLoad,
 } from "@nexis/design";
-import { cancelConnect, connect, connection, disconnect, lastPlayed, moreGenres, nowPlaying, openPage, profile, type Profile } from "./backend";
-import type { Genres, Library, Playing, TimeRange, Track } from "./music/types";
+import { type Action, cancelConnect, connect, connection, control, disconnect, lastPlayed, moreGenres, nowPlaying, openPage, profile, type Profile } from "./backend";
+import type { Genres, Library, Playing, Track } from "./music/types";
 
 const DASHBOARD = "https://developer.spotify.com/dashboard";
 /** Spotify wants a port here but accepts any port at sign-in, so this one is only an example that passes its form. */
@@ -46,6 +46,8 @@ export function useSpotify(onChange: () => void, onLeave: () => void) {
     account: state.status === "ready" ? state.data : null,
     error: state.status === "error" ? state.error.message : null,
     reload,
+    /** Signed in with every permission this version asks for. */
+    full: state.status === "ready" && state.data.kind === "connected" && state.data.full,
     dialogOpen: open,
     setDialogOpen: setOpen,
     changed,
@@ -64,6 +66,9 @@ export type Spotify = ReturnType<typeof useSpotify>;
 
 /** Spotify has no way to tell an app that the song changed, so it has to be asked. In milliseconds: in front, behind another window, after a failure. */
 const POLL = { front: 5_000, behind: 10_000, failed: 30_000 };
+/** Where the song is: read it with `heardTo`. */
+export type Clock = { at: number; length: number; since: number; on: boolean };
+export const heardTo = (c: Clock) => Math.min(c.length, c.at + (c.on ? performance.now() - c.since : 0));
 export type LiveStatus = "off" | "expired" | "ask" | "loading" | "error" | "idle" | "playing";
 
 /** What is playing, asked for while the window can be seen, and the last plays on request. */
@@ -72,6 +77,9 @@ export function useLive(spotify: Spotify) {
   const may = account?.kind === "connected" && account.live;
   const [now, setNow] = React.useState<{ playing: Playing | null; error: string | null } | null>(null);
   const [recent, setRecent] = React.useState<Track[] | null>(null);
+  // moves all the time, so it is kept out of the state
+  const clock = React.useRef<Clock | null>(null);
+  const askNow = React.useRef<() => void>(() => {});
   const [asked, retry] = React.useReducer((n: number) => n + 1, 0);
   React.useEffect(() => {
     if (!may) return;
@@ -88,8 +96,9 @@ export function useLive(spotify: Spotify) {
         const playing = await nowPlaying();
         if (!live) return;
         failures = 0;
+        clock.current = playing && playing.at !== null && playing.length ? { at: playing.at, length: playing.length, since: performance.now(), on: playing.on } : null;
         // right after the end of this song, if that is sooner
-        if (playing?.on && playing.left !== null) next = Math.min(next, playing.left + 600);
+        if (playing?.on && playing.length !== null && playing.at !== null) next = Math.min(next, Math.max(0, playing.length - playing.at) + 600);
         setNow((was) => (was && !was.error && was.playing?.on === playing?.on && was.playing?.kind === playing?.kind && was.playing?.track?.id === playing?.track?.id && was.playing?.title === playing?.title ? was : { playing, error: null }));
       } catch (e) {
         if (!live) return;
@@ -104,6 +113,7 @@ export function useLive(spotify: Spotify) {
     };
     void ask();
     const back = () => void ask();
+    askNow.current = back;
     document.addEventListener("visibilitychange", back);
     window.addEventListener("focus", back);
     return () => {
@@ -119,9 +129,25 @@ export function useLive(spotify: Spotify) {
     if (recent) return setRecent(null);
     lastPlayed().then(setRecent, (e: Error) => toast.error("Could not load your last plays", { description: e.message }));
   };
+  /** Ask Spotify's player to do something. The card shows it at once and asks again right after. */
+  const act = async (action: Action, at?: number) => {
+    const flip = action === "play" || action === "pause" ? action === "play" : null;
+    if (clock.current && (flip !== null || at !== undefined)) clock.current = { ...clock.current, at: at ?? heardTo(clock.current), since: performance.now(), on: flip ?? clock.current.on };
+    if (flip !== null) setNow((n) => (n?.playing ? { ...n, playing: { ...n.playing, on: flip } } : n));
+    try {
+      await control(action, at);
+    } catch (e) {
+      toast.error("Spotify did not do that", { description: e instanceof Error ? e.message : String(e) });
+    }
+    setTimeout(() => askNow.current(), 500); // its answer lags a little behind its player
+  };
   const status: LiveStatus = !account ? (spotify.error ? "error" : "loading") : account.kind === "none" ? "off" : account.kind === "expired" ? "expired" : !account.live ? "ask" : !now ? "loading" : now.error ? "error" : now.playing ? "playing" : "idle";
   return {
     may,
+    clock,
+    act,
+    /** Something else changed what plays. */
+    refresh: () => setTimeout(() => askNow.current(), 700),
     status,
     playing: now?.playing ?? null,
     error: now?.error ?? spotify.error,
@@ -159,7 +185,7 @@ const AGAIN = [5, 15, 40];
  * Looks up the genres still missing, a few at a time, so the tree fills in
  * while you look at it. Changing the range or closing stops it.
  */
-export function useGenreFill(library: Library | null, range: TimeRange) {
+export function useGenreFill(library: Library | null, range: string) {
   const [found, setFound] = React.useState<Record<string, Genres>>({});
   const [progress, setProgress] = React.useState<{ of: Library; waiting: number; stuck: string | null } | null>(null);
   const [attempt, setAttempt] = React.useState(0);
@@ -281,7 +307,7 @@ function ConnectForm({ spotify }: { spotify: Spotify }) {
       <>
         <DialogHeader>
           <DialogTitle>Sign in to Spotify</DialogTitle>
-          <DialogDescription>Canopy remembers your client ID, so this is all there is to it. It reads your top artists and songs and what you play, and may make private playlists when you ask.</DialogDescription>
+          <DialogDescription>Canopy remembers your client ID, so this is all there is to it. It reads what you play, save and follow, and your playlists. It only plays, saves, follows or makes a playlist when you press a button for it.</DialogDescription>
         </DialogHeader>
         {error && (
           <Alert variant="destructive">
@@ -398,8 +424,8 @@ export function SpotifySettings({ spotify }: { spotify: Spotify }) {
           )}
         </div>
       </SettingRow>
-      {account?.kind === "connected" && !(account.live && account.playlists) && (
-        <SettingRow label="More from Spotify" description={`Sign in once more to ${[!account.live && "show the current song and your last plays", !account.playlists && "make private playlists when you ask"].filter(Boolean).join(", and to ")}.`} align="stretch" className="grid-cols-1">
+      {account?.kind === "connected" && !account.full && (
+        <SettingRow label="More from Spotify" description="Sign in once more for play controls, forgotten artists, trees from your playlists, saving songs and podcasts." align="stretch" className="grid-cols-1">
           <Button variant="secondary" size="sm" className="justify-self-start" onClick={() => spotify.setDialogOpen(true)}>
             Allow
           </Button>

@@ -38,7 +38,13 @@ and backend APIs only behind `IN_TAURI` (use `src/backend.ts`).
   `sound.ts` the computer's loudness on springs.
 - `src/Card.tsx`: the playing card, its states (`faceOf`), dragging and the wave.
   `src/dock.ts` holds its corners and sizes; `App.tsx` moves the rest around it.
-- `src/Seasons.tsx`, `src/Playlist.tsx`: the growth film; a playlist from a branch.
+- `src/Seasons.tsx`, `src/Playlist.tsx`: the growth films; a playlist from a branch.
+- `src/Layers.tsx`: what can be laid over the tree, the strip above the toolbar, the
+  playlist picker. `src/music/shelf.ts` (pure, tested) has the logic: years, decades, podcasts.
+- `src/songs.ts`, `src/keep.ts`, `src/picture.ts`: play a branch; save and follow; a cover.
+  Anything that changes Spotify runs only from a button that says so.
+- `src/music/covers.ts`: albums around an artist. Never crop or draw on a cover.
+- `src/music/guess.ts`: a genre for artists nobody tagged, from the company they keep.
 - `src/bounce.tsx` and the end of `src/styles.css`: the one springy feel. Use `Pop`
   for anything that opens over the canvas.
 - `src/Panels.tsx`: details card, finds, world picker.
@@ -52,7 +58,7 @@ and backend APIs only behind `IN_TAURI` (use `src/backend.ts`).
   Works in a browser (returns the fallback) so headless checks still run.
 - `src/AppLogo.tsx`: the shared Nexis heptagram in chrome.
 - `src-tauri/src/spotify.rs`, `genres.rs`: sign-in, tokens, top artists, genre
-  lookup. No Tauri types; `spotify_test.rs` runs them against a fake server.
+  lookup; `player.rs`, `shelf.rs`: playback, and what the listener keeps. No Tauri types; `spotify_test.rs` runs them against a fake server.
 - `src-tauri/src/sound.rs`: loudness of the default speakers in eight bands (Windows).
 - `src-tauri/src/commands.rs`: Rust commands. A new one is three edits: the
   fn with `#[tauri::command]`, its name in `generate_handler![…]` in

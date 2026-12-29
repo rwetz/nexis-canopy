@@ -62,6 +62,7 @@ export class Motion {
       n.children.forEach(walk);
     };
     walk(tree.root);
+    if (tree.side) walk(tree.side);
     for (const [id, b] of this.bodies) {
       if (tree.nodes.has(id)) continue;
       if (this.leaves.length < 120) this.leaves.push({ x: b.x, y: b.y, vx: b.vx * 0.3 + Math.sin(b.y) * 60, vy: b.vy * 0.3 - 90, r: b.r, family: old?.nodes.get(id)?.family?.id ?? "other", angle: b.x, age: 0 });

@@ -30,24 +30,15 @@ import {
   toast,
   useLoad,
 } from "@nexis/design";
-import { createPlaylist, loadTracks, openPage } from "./backend";
-import { descendants } from "./music/tree";
-import type { GenreTree, Track } from "./music/types";
+import { createPlaylist, openPage, type Source } from "./backend";
+import type { GenreTree } from "./music/types";
+import { songsOn } from "./songs";
 import type { Spotify } from "./Spotify";
 
-/** Most recent favourites first, each song once: Spotify often lists one under two IDs. */
-async function songsOn(tree: GenreTree, branch: string): Promise<Track[]> {
-  const here = new Set(descendants(tree, branch).filter((id) => id.startsWith("artist:")));
-  const ranges = await Promise.all((["short_term", "medium_term", "long_term"] as const).map(loadTracks));
-  const songs = new Map<string, Track>();
-  for (const t of ranges.flat()) {
-    const key = `${t.name} ${t.artists[0]?.[1]}`.toLowerCase();
-    if (!songs.has(key) && t.artists.some(([id]) => here.has(`artist:${id}`))) songs.set(key, t);
-  }
-  return [...songs.values()];
-}
+type Props = { tree: GenreTree; branch: string; label: string; source: Source; /** Draws the branch as a base64 JPEG. */ draw: () => string | null; onClose: () => void };
 
-export function PlaylistDialog({ tree, branch, label, spotify, onClose }: { tree: GenreTree; branch: string; label: string; spotify: Spotify; onClose: () => void }) {
+export function PlaylistDialog({ spotify, ...rest }: Props & { spotify: Spotify }) {
+  const { label, onClose } = rest;
   const may = spotify.account?.kind === "connected" && spotify.account.playlists;
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -55,11 +46,11 @@ export function PlaylistDialog({ tree, branch, label, spotify, onClose }: { tree
         <DialogHeader>
           <DialogTitle>Playlist from {label}</DialogTitle>
           <DialogDescription>
-            {may ? "The songs you play most by artists on this branch. Only you will see the playlist." : "Canopy needs your OK to make private playlists. Sign in once more and Spotify will ask you."}
+            {may ? "Your songs by artists on this branch, most played first. Only you will see the playlist." : "Canopy needs your OK to make private playlists. Sign in once more and Spotify will ask you."}
           </DialogDescription>
         </DialogHeader>
         {may ? (
-          <Songs tree={tree} branch={branch} label={label} onClose={onClose} />
+          <Songs {...rest} full={spotify.full} />
         ) : (
           <DialogFooter>
             <Button
@@ -78,10 +69,12 @@ export function PlaylistDialog({ tree, branch, label, spotify, onClose }: { tree
   );
 }
 
-function Songs({ tree, branch, label, onClose }: { tree: GenreTree; branch: string; label: string; onClose: () => void }) {
-  const { state, reload } = useLoad(() => songsOn(tree, branch), [branch]);
+function Songs({ tree, branch, label, source, draw, full, onClose }: Props & { full: boolean }) {
+  const { state, reload } = useLoad(() => songsOn(tree, branch, source, full), [branch]);
   const [name, setName] = React.useState(`${label} by Canopy`);
   const [without, setWithout] = React.useState<ReadonlySet<string>>(new Set());
+  const [cover] = React.useState(() => (full ? draw() : null));
+  const [withCover, setWithCover] = React.useState(true);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const songs = state.status === "ready" ? state.data : [];
@@ -90,8 +83,8 @@ function Songs({ tree, branch, label, onClose }: { tree: GenreTree; branch: stri
     setBusy(true);
     setError(null);
     try {
-      const { url } = await createPlaylist(name, chosen.map((s) => s.id));
-      toast.success("Playlist made", { description: `${name.trim()} is in your Spotify.`, action: { label: "Open", onClick: () => void openPage(url) } });
+      const { url, covered } = await createPlaylist(name, chosen.map((s) => s.id), withCover ? cover : null);
+      toast.success("Playlist made", { description: `${name.trim()} is in your Spotify.${covered ? "" : " Spotify did not take the cover."}`, action: { label: "Open", onClick: () => void openPage(url) } });
       onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -112,7 +105,7 @@ function Songs({ tree, branch, label, onClose }: { tree: GenreTree; branch: stri
             <Empty>
               <EmptyHeader>
                 <EmptyTitle>No songs from this branch</EmptyTitle>
-                <EmptyDescription>None of your most played songs are by these artists. Try a bigger genre.</EmptyDescription>
+                <EmptyDescription>None of the songs you play most or saved are by these artists. Try a bigger genre.</EmptyDescription>
               </EmptyHeader>
             </Empty>
           ) : (
@@ -120,6 +113,13 @@ function Songs({ tree, branch, label, onClose }: { tree: GenreTree; branch: stri
               <Field label="Name">
                 <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={100} />
               </Field>
+              {cover && (
+                <label className="flex cursor-pointer items-center gap-row text-ui">
+                  <img src={`data:image/jpeg;base64,${cover}`} alt="" className="size-16 rounded-lg" />
+                  <Checkbox checked={withCover} onCheckedChange={(on) => setWithCover(on === true)} />
+                  Use this picture of the branch as the cover
+                </label>
+              )}
               <div role="group" aria-label="Songs" className="flex max-h-64 flex-col overflow-y-auto">
                 {all.map((s) => (
                   <label key={s.id} className="flex cursor-pointer items-center gap-row rounded-lg px-2 py-1.5 text-ui hover:bg-foreground/6">

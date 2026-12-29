@@ -15,7 +15,7 @@ These facts shaped the design.
 |---|---|
 | The free "Personal" tier no longer has `genres` on artists. The [OpenAPI schema](https://developer.spotify.com/reference/web-api/open-api-schema-personal.yaml) lists only links, id, images, name, type and uri. | Genres must come from somewhere else (below). This is the biggest change to the original idea. |
 | `GET /me/top/artists` gives an order, not play counts, for about 4 weeks, 6 months or 1 year, 50 at a time. Scope: `user-top-read`. | Size comes from rank. The app never claims minutes or plays. |
-| Still there: top tracks, recently played (50), currently playing, pictures, playlists. Gone: popularity, followers, an artist's top tracks. Not listed any more: related artists, recommendations, audio features. | Now playing and last plays use two more scopes. "Next door" genres come from Wikidata, not from Spotify. |
+| Still there: top tracks, recently played (50), currently playing, pictures, playlists. Gone: popularity, followers, an artist's top tracks. Not listed any more: related artists, recommendations, audio features. Playlist songs can only be read for playlists you own or work on. | Now playing and last plays use two more scopes. "Next door" genres come from Wikidata, not from Spotify. |
 | The app's owner needs Spotify Premium, and a Personal app allows the owner plus five people. | A personal tool. Anyone else brings their own client ID. |
 | Sign-in for desktop is PKCE with a loopback address: `http://127.0.0.1:<port>/callback`, never `localhost`. The dashboard wants a port; sign-in may then use any port with the same path. | Register `http://127.0.0.1:8000/callback`. The app picks a free port each time. No client secret. |
 | A sign-in lasts 180 days, and each refresh token works once. | The newest token is always saved, and an ended sign-in shows one "Sign in again" button. |
@@ -30,7 +30,7 @@ legal advice.
 - **Analysis.** The policy says not to analyze Spotify content to create "new
   or derived listenership metrics". So the "Share of tree" percentage shows
   for the sample only; Spotify data shows rank and size.
-- **Storage.** Artist lists live in memory only. On disk: genres by artist ID
+- **Storage.** Artist lists, saved songs, playlists and podcasts live in memory only. On disk: genres by artist ID
   (from Wikidata and MusicBrainz) for 30 days. In the keychain: the sign-in,
   client ID and display name. Disconnect deletes all of it except the client ID,
   which is yours and saves you typing it again. So no long-term listening history.
@@ -41,8 +41,12 @@ legal advice.
   visuals. The moving line follows the loudness of the whole computer, from
   Windows, whatever is playing it; nothing is read from Spotify for it. Look at
   this again before sharing the app with others.
-- **Writing.** Only one thing is ever written: a private playlist, from a button
-  that says so, after the songs were shown.
+- **Writing.** Canopy changes something in Spotify only from a button that says so:
+  play, pause, skip, seek, play or queue a branch, save a song, follow an artist, make
+  a private playlist (with a cover drawn from the branch, never from album art).
+- **Other services.** The policy forbids mixing in content from another streaming
+  service. So no Deezer or iTunes, although Deezer's similar artists worked very well
+  in tests: genres come from MetaBrainz, Wikidata and Spotify itself.
 - **AI tools.** Do not paste real Spotify responses into an AI coding session.
   Agents work from the bundled sample only.
 
@@ -53,11 +57,13 @@ legal advice.
 | Wikidata, bundled | Which genre belongs to which (5,144 genres), and how many artists play each | CC0. Rebuilt by hand with `pnpm taxonomy`; never fetched at runtime. |
 | Wikidata, live | An artist's genres, by Spotify artist ID (P1902), 50 at a time | Names shared by all languages sit under `mul`, not `en`: "punk rock" is one. |
 | MusicBrainz, live | The same 50 artists again: ID to its own ID in one request, then listeners' tags in one more | Everybody is asked about, also those Wikidata answered: its answer may be useless ("popular music"). |
+| MusicBrainz by name | An artist with no link from their Spotify page | Only when exactly one artist has that name. |
 | MusicBrainz releases | An artist nobody tagged | One request each: the genres their releases have in common. |
+| ListenBrainz, then Spotify | An artist with no genres anywhere | Who is played alongside them, then who they made records with. Those artists' genres become a **guess** (`guess.ts`): the narrowest genre about a third of them share, helped by where the artist is from. Details say "a guess". |
 | The name itself | A genre on no list | `HEADS` in `spelling.ts`: "desert trap" is a trap. |
 | You | Anything still wrong | Drag an artist to a genre, or pick one in the details card. |
 
-Lookups send artist IDs, never names and never your account. Opening a genre's
+Lookups send artist IDs, and the name of an artist only when MusicBrainz does not know the ID. Never your account. Opening a genre's
 details sends the genre's name to Wikipedia.
 
 **Why so many landed on Elsewhere** (measured 2026-12-28 on public data):
@@ -74,8 +80,11 @@ instead of hanging on Elsewhere.
 `src/music/` is pure TypeScript, tested without a window.
 
 1. **Weight:** rank n counts 1/√n, split over the artist's genres.
-2. **Home:** each artist hangs once, on the genre that is both common in your
-   library and specific. Its other genres show as dashed arcs.
+2. **Home:** first the family, from how well each genre fits that artist (votes on
+   MusicBrainz, a flat 0.4 from Wikidata), not from what you play most. Then the
+   genre in it that is specific and that others in your library share. Its other
+   genres show as dashed arcs. Measured on 173 well-known artists: 98% on an
+   acceptable family, 72 to 80% before.
 3. **Parent:** a genre with several broader genres goes under the one you play
    more. Jazz rap sits under Jazz for a jazz listener and Hip-hop for a rap one.
 4. **Stay put:** whoever has a place keeps it while more genres come in, as long as
@@ -84,6 +93,22 @@ instead of hanging on Elsewhere.
    others farther, each with a small leaning of its own (`leanings` in `layout.ts`).
    Artists stand in three rows so names have room.
 6. **Tidy:** a genre that only leads to one other genre is skipped.
+
+**Elsewhere** is only for artists nobody has written anything about, and whose
+company is unknown too. Of 20 very small artists tried on 2026-12-28, 17 found a genre.
+
+## Layers and films
+
+- **Up next**: a numbered path through the next songs in the queue. **Follow along**
+  flies to each artist as they start.
+- **Forgotten**: up to 40 artists you saved or follow who are in none of the three
+  time ranges, as faded leaves you can play again.
+- **Decades**: colours by when your songs by an artist came out.
+- **Podcasts**: a small tree of its own next to the big one. Shows have no genres.
+- **Years**: your saved songs, year by year (the latest 3,000).
+- **From a playlist**: one of your own playlists as the tree.
+- **Albums**: close to an artist, up to ten covers stand around them, whole, each a
+  way back to Spotify.
 
 ## How it looks
 
@@ -166,22 +191,30 @@ All of it obeys "Keep moving" and reduced motion.
 
 ## Not in scope
 
-Playback control, recommendations, audio features, social sharing, mobile,
+Playing sound itself (Spotify plays it), recommendations, audio features, social sharing, mobile,
 play counts, and any AI model reading Spotify data (the policy forbids it).
 
 ## Commands
 
 | Command | Arguments | Result |
 |---|---|---|
-| `connection` | | `{ kind: "none", clientId }`, `{ kind: "connected", name, live, playlists, clientId }` or `{ kind: "expired", clientId }` |
+| `connection` | | `{ kind: "none", clientId }`, `{ kind: "connected", name, live, playlists, full, clientId }` or `{ kind: "expired", clientId }` |
 | `connect` | `clientId` | the new connection; opens the browser and waits up to five minutes |
 | `cancel_connect` | | nothing; ends the wait |
 | `disconnect` | | nothing; clears the keychain entry, memory and the genre file |
-| `load_library` | `range` | artists in order, with the genres known so far, and how many are `waiting` |
+| `load_library` | `range`: a time range, `saved`, `forgotten` or `playlist:<id>` | artists in order, with the genres known so far, and how many are `waiting` |
 | `load_tracks` | `range` | up to 50 top tracks, in memory only |
 | `now_playing` | | what is playing (track, episode, advert or own file), if it is on, and how long is left; or nothing |
 | `profile` | | display name and picture |
-| `create_playlist` | `name`, `tracks` | makes a private playlist, returns its address |
+| `create_playlist` | `name`, `tracks`, `cover` (base64 JPEG or nothing) | makes a private playlist, returns its address and whether the cover was taken |
+| `control` | `action`, `at` | play, pause, next, previous or seek |
+| `play_tracks`, `queue_tracks` | `tracks` | plays up to 100 songs now, or queues up to 20; falls back to a device where Spotify is open |
+| `up_next` | | the queue, soonest first |
+| `load_shelf` | | saved songs with their dates, and followed artists |
+| `load_playlists`, `playlist_tracks` | , `id` | your own playlists; the songs of one |
+| `load_albums` | `artist` | up to ten albums, or singles if there are none |
+| `load_shows` | | podcasts you follow |
+| `is_kept`, `keep` | `uris`; `uri`, `on` | whether songs are saved and artists followed; change one |
 | `listen` | `levels` (a channel) | loudness in eight bands until `stop_listening` |
 | `stop_listening` | | nothing |
 | `last_played` | | the last 50 tracks, newest first, not kept |

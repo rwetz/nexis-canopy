@@ -7,6 +7,7 @@
 import { describe, expect, it } from "vitest";
 import { layout } from "./layout";
 import { buildTree, lineage, nextDoor, ROOT } from "./tree";
+import { decadeTint, withPodcasts, yearsFilm } from "./shelf";
 import { growthFilm } from "./seasons";
 import type { Artist, Family, Taxonomy } from "./types";
 
@@ -134,6 +135,37 @@ describe("layout", () => {
         const q = placed.get(b.id)!;
         expect(Math.hypot(p.x - q.x, p.y - q.y)).toBeGreaterThanOrEqual((p.r + q.r) * 0.98);
       }
+  });
+});
+
+describe("the shelf", () => {
+  const song = (id: string, by: string, added: string, year: number) => ({ id, name: id, artists: [[by, by]] as [string, string][], album: "", image: null, url: "", added, year });
+  const shelf = { followed: [], cut: 0, songs: [song("1", "A", "2021-02-01", 1991), song("2", "B", "2019-05-01", 2004), song("3", "A", "2020-01-01", 1994), song("4", "A", "2020-01-01", 2015)] };
+  const artists = [artist("A", "shoegaze"), artist("B", "shoegaze"), artist("C", "jazz")];
+
+  it("grows year by year from when an artist was first saved", () => {
+    const { frames, labels } = yearsFilm(artists, shelf);
+    expect(labels).toEqual(["2019", "2020"]);
+    expect(frames.map((f) => f.artists.map((a) => a.name).join(""))).toEqual(["B", "AB"]);
+    expect(frames[1].fresh).toEqual(["A"]);
+  });
+
+  it("colours by decade, and fades a genre only forgotten artists hold up", () => {
+    const t = build(...artists.slice(0, 2), { ...artists[2], faded: true });
+    const tint = decadeTint(t, shelf.songs);
+    expect([tint.get("artist:A"), tint.get("artist:B"), tint.get("artist:C")]).toEqual(["decade:1990", "decade:2000", "other"]);
+    expect([t.nodes.get("family:jazz")!.faded, t.nodes.get("family:rock")!.faded]).toEqual([true, undefined]);
+  });
+
+  it("keeps the podcasts clear of the tree and of each other", () => {
+    const t = withPodcasts(build(...artists), Array.from({ length: 30 }, (_, i) => ({ id: `${i}`, name: `Show ${i}`, image: null, url: "" })));
+    const at = layout(t);
+    const shows = [...t.nodes.values()].filter((n) => n.kind === "show");
+    for (const s of shows) for (const n of t.nodes.values()) {
+      if (n.id === s.id) continue;
+      const [p, q] = [at.get(s.id)!, at.get(n.id)!];
+      expect(Math.hypot(p.x - q.x, p.y - q.y)).toBeGreaterThan(p.r + q.r);
+    }
   });
 });
 

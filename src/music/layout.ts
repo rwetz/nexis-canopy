@@ -56,6 +56,7 @@ export function radiusOf(n: TreeNode): number {
   if (n.kind === "you") return 58;
   if (n.kind === "family") return 36 + 82 * Math.sqrt(n.share);
   if (n.kind === "genre") return 19 + 68 * Math.sqrt(n.share);
+  if (n.kind === "show") return 26;
   if (n.drifting) return 21;
   return 13 + 44 * Math.sqrt(n.share);
 }
@@ -123,6 +124,22 @@ export function layout(tree: GenreTree): Map<string, Placed> {
       at += ((2 * r + GAP) / room) * Math.PI * 2;
     }
   }
+
+  // the side tree stands clear of everything, on the wide side of a window
+  if (tree.side) {
+    const middle = tree.nodes.get(tree.side)!;
+    const shows = middle.children.map((c) => tree.nodes.get(c)!);
+    const r = radiusOf(middle);
+    const leaf = 26;
+    const around = Math.max(r + 110, ((2 * leaf + 46) * shows.length) / (Math.PI * 2));
+    const edge = Math.max(...[...out.values()].map((p) => p.x + p.r));
+    const x = edge + around + 190;
+    out.set(tree.side, { x, y: 0, r, angle: 0 });
+    shows.forEach((s, i) => {
+      const angle = -Math.PI / 2 + (i / shows.length) * Math.PI * 2;
+      out.set(s.id, { x: x + Math.cos(angle) * around, y: Math.sin(angle) * around, r: leaf, angle });
+    });
+  }
   return out;
 }
 
@@ -131,7 +148,7 @@ export function ringsOf(tree: GenreTree, home: Map<string, Placed>): number[] {
   const levels: number[][] = [];
   for (const n of tree.nodes.values()) {
     const p = home.get(n.id)!;
-    if (n.depth && !n.drifting && !(n.solo && n.kind === "artist")) (levels[n.depth] ??= []).push(Math.hypot(p.x, p.y));
+    if (n.depth && n.kind !== "show" && !n.drifting && !(n.solo && n.kind === "artist")) (levels[n.depth] ??= []).push(Math.hypot(p.x, p.y));
   }
   return levels.filter(Boolean).map((l) => l.reduce((a, b) => a + b, 0) / l.length);
 }

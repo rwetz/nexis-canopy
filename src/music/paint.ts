@@ -16,6 +16,7 @@ import type { StageFrame } from "@nexis/design";
 import type { Body, Motion } from "./motion";
 import { LEAF_LIFE, WAVE_LIFE } from "./motion";
 import { css, heptagram, light, mix, outline, toRgb } from "./shapes";
+import { CLEARING, type Covers } from "./covers";
 import { orbitOf } from "./layout";
 import { flow } from "./trunks";
 import { type Ground, paintWorld, type WorldId } from "../worlds/worlds";
@@ -26,6 +27,10 @@ export type Theme = { dark: boolean; background: string; text: string; world: Wo
 export type Live = {
   now: string | null;
   trail: string[];
+  /** Who comes next, soonest first, starting from who plays now. */
+  ahead?: string[];
+  /** Colours by something other than the family: node to tone. */
+  tint?: ReadonlyMap<string, string> | null;
   /** Artists new in this season: they wear a sprout. */
   fresh?: ReadonlySet<string>;
 };
@@ -39,7 +44,7 @@ export type Palette = {
   quiet: string;
   ground: Ground;
   orbit: string;
-  tones: Map<string, Record<Tone, string> & { dim: string; glint: string }>;
+  tones: Map<string, Record<Tone, string> & { dim: string; glint: string; faded: string }>;
   shapes: Map<string, Path2D>;
   you: Path2D;
 };
@@ -60,6 +65,7 @@ export function makePalette(families: readonly Family[], theme: Theme): Palette 
       soft: css(mix(main, white, theme.dark ? 0.34 : 0.3)),
       branch: css(mix(main, back, 0.22)),
       dim: css(mix(main, back, 0.84)),
+      faded: css(mix(main, back, 0.62)),
       ink: css(mix(main, black, 0.78)),
       glint: css(mix(main, white, 0.75)),
     });
@@ -84,8 +90,8 @@ export function makePalette(families: readonly Family[], theme: Theme): Palette 
 }
 
 /** Labels appear once their node is big enough on screen, so zooming in reveals the next level. */
-const LABEL_FROM = { you: 0, family: 0, genre: 9, artist: 13 };
-const LABEL_SIZE = { you: 14, family: 16, genre: 12.5, artist: 11.5 };
+const LABEL_FROM = { you: 0, family: 0, genre: 9, artist: 13, show: 13 };
+const LABEL_SIZE = { you: 14, family: 16, genre: 12.5, artist: 11.5, show: 11.5 };
 const TAU = Math.PI * 2;
 
 export type Scene = {
@@ -99,9 +105,10 @@ export type Scene = {
   leaving: { ground: Ground; t: number } | null;
   /** How loud the computer is, in bands from low to high, 0 to 1. Empty when Canopy does not listen. */
   beat: readonly number[];
+  covers?: Covers;
 };
 
-export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, { tree, motion, rings, focus, palette: p, live, leaving, beat }: Scene) {
+export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, { tree, motion, rings, focus, palette: p, live, leaving, beat, covers }: Scene) {
   const { camera, width, height, fontFamily } = frame;
   const { bodies, clock } = motion;
   const k = camera.k;
@@ -112,7 +119,10 @@ export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, { tree, 
   const bottom = camera.y + height / 2 / k + margin;
   const lit = (id: string) => !focus || focus.lit.has(id) || focus.also.includes(id) || id === motion.drop;
   const bass = ((beat[0] ?? 0) + (beat[1] ?? 0)) / 2;
-  const tone = (n: TreeNode) => p.tones.get(n.family?.id ?? "other")!;
+  const tone = (n: TreeNode) => {
+    const own = p.tones.get(live.tint?.get(n.id) ?? n.family?.id ?? "other")!;
+    return n.faded ? { ...own, main: own.faded, soft: own.faded, branch: own.faded } : own;
+  };
 
   if (leaving) {
     paintWorld(ctx, frame, clock, leaving.ground, bass);
@@ -149,7 +159,7 @@ export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, { tree, 
       const a = bodies.get(n.parent)!;
       const b = bodies.get(n.id)!;
       if (Math.max(a.x, b.x) < left || Math.min(a.x, b.x) > right || Math.max(a.y, b.y) < top || Math.min(a.y, b.y) > bottom) continue;
-      const c = bend(a, b, n.parent === tree.root);
+      const c = bend(a, b, n.parent === tree.root || n.kind === "show");
       const wide = n.kind === "artist" ? 3.4 : 5 + 34 * n.share;
       ribbon(ctx, a, c, b, Math.max(wide, 1.6 / k), Math.max(wide * 0.42, 1 / k));
       for (let i = 1; i < 12; i++) crossed.push(along(a, c, b, i / 12));
@@ -190,6 +200,8 @@ export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, { tree, 
     }
   }
 
+  const ahead = (live.ahead ?? []).map((id) => bodies.get(id)).filter((b) => !!b);
+  if (ahead.length > 1) route(ctx, k, clock, ahead, p, frame.reducedMotion);
   if (live.trail.length > 1) trail(ctx, k, clock, live.trail.map((id) => bodies.get(id)).filter((b) => !!b), p, frame.reducedMotion);
 
   for (const w of motion.waves) {
@@ -248,7 +260,7 @@ export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, { tree, 
     }
   }
   // back to front: small things under big ones
-  for (const kind of ["artist", "genre", "family", "you"] as const) {
+  for (const kind of ["show", "artist", "genre", "family", "you"] as const) {
     for (const n of tree.nodes.values()) {
       if (n.kind !== kind) continue;
       const b = bodies.get(n.id)!;
@@ -317,13 +329,13 @@ export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, { tree, 
       const chosen = n.id === focus?.id;
       if (chosen) stamp(shape, b, r + 5 / k, angle, p.text);
       stamp(shape, b, r + (chosen ? 2.5 : 3) / k, angle, p.background); // a gap, so shapes read against branches
-      stamp(shape, b, r, angle, !on ? c.dim : kind === "artist" ? c.soft : c.main);
+      stamp(shape, b, r, angle, !on ? c.dim : kind === "artist" || kind === "show" ? c.soft : c.main);
       if (kind === "family") {
         stamp(shape, b, r * 0.62, -angle * 1.6, on ? c.ink : p.background);
         stamp(shape, b, r * 0.36, angle * 2.4, on ? c.soft : c.dim);
       } else if (kind === "genre") stamp(shape, b, r * 0.46, -angle * 1.5, on ? c.ink : p.background);
       if (kind === "artist" && live.fresh?.has(n.artist!.id)) sprout(ctx, b, r, clock + n.share * 300, c.soft, p.background);
-      if (kind === "artist" && on && r * k > 13) {
+      if ((kind === "artist" || kind === "show") && on && r * k > 13) {
         ctx.fillStyle = c.ink;
         ctx.font = `700 ${r * 0.62}px ${fontFamily}`;
         ctx.textAlign = "center";
@@ -333,15 +345,76 @@ export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, { tree, 
     }
   }
 
+  // each stop on the way ahead says when it comes
+  const said = new Set<Body>();
+  ahead.forEach((b, i) => {
+    if (!i || said.has(b)) return;
+    said.add(b);
+    const [x, y] = [b.x + b.r * 0.8 + 6 / k, b.y - b.r * 0.8 - 6 / k];
+    ctx.beginPath();
+    ctx.arc(x, y, 9 / k, 0, TAU);
+    ctx.fillStyle = p.text;
+    ctx.fill();
+    ctx.fillStyle = p.background;
+    ctx.font = `700 ${11 / k}px ${fontFamily}`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(String(i), x, y + 0.5 / k);
+  });
+
+  // the albums of the artist you are close to, in a clearing of their own
+  const spots = covers?.spots(motion) ?? [];
+  const host = spots.length ? visible.find((v) => v.n.id === covers!.artist) : undefined;
+  const clearing = host ? host.b.r * CLEARING : 0;
+  if (host) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(host.b.x, host.b.y, clearing, 0, TAU);
+    ctx.arc(host.b.x, host.b.y, host.b.r * (host.n.id === live.now ? 2.75 : 1.02), 0, TAU, true);
+    ctx.fillStyle = p.background;
+    ctx.fill();
+    ctx.restore();
+    ctx.beginPath();
+    ctx.arc(host.b.x, host.b.y, clearing, 0, TAU);
+    ctx.strokeStyle = tone(host.n).branch;
+    ctx.lineWidth = 2 / k;
+    ctx.stroke();
+    for (const { cover, x, y, side } of spots) {
+      const pic = cover.picture;
+      if (pic?.complete && pic.naturalWidth) {
+        const fit = side / Math.max(pic.naturalWidth, pic.naturalHeight);
+        ctx.drawImage(pic, x - (pic.naturalWidth * fit) / 2, y - (pic.naturalHeight * fit) / 2, pic.naturalWidth * fit, pic.naturalHeight * fit);
+      } else {
+        ctx.fillStyle = tone(host.n).dim;
+        ctx.fillRect(x - side / 2, y - side / 2, side, side);
+      }
+    }
+    // the name goes under the cover, never on it
+    const pointed = spots.find((s) => s.id === covers!.hover);
+    if (pointed) {
+      const { cover, x, y, side } = pointed;
+      const name = cover.year ? `${cover.name}, ${cover.year}` : cover.name;
+      ctx.font = `600 ${12.5 / k}px ${fontFamily}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      ctx.lineJoin = "round";
+      ctx.strokeStyle = p.background;
+      ctx.lineWidth = 5 / k;
+      ctx.strokeText(name, x, y + side / 2 + 6 / k);
+      ctx.fillStyle = p.text;
+      ctx.fillText(name, x, y + side / 2 + 6 / k);
+    }
+  }
+
   // labels last, most important first; one that would land on another waits for more zoom
-  const rank = { you: 0, family: 1, genre: 2, artist: 3 };
+  const rank = { you: 0, family: 1, genre: 2, artist: 3, show: 3 };
   // With an artist picked, every genre says its name: it could move to any of them. The one under it and its own always do.
   const naming = focus ? tree.nodes.get(focus.id)?.kind === "artist" : false;
   const owner = naming ? tree.nodes.get(focus!.id)!.parent : null;
   const first = (id: string) => (id === motion.drop ? 3 : id === focus?.id ? 2 : id === owner ? 1 : 0);
   visible.sort((a, b) => first(b.n.id) - first(a.n.id) || rank[a.n.kind] - rank[b.n.kind] || b.n.share - a.n.share);
   // big nodes are obstacles too: a label never covers another genre
-  const solid = visible.filter((v) => v.n.kind !== "artist").map(({ n, b, r }) => ({ id: n.id, box: [b.x - r * 0.75, b.y - r * 0.75, b.x + r * 0.75, b.y + r * 0.75] as Box }));
+  const solid = visible.filter((v) => v.n.kind !== "artist" && v.n.kind !== "show").map(({ n, b, r }) => ({ id: n.id, box: [b.x - r * 0.75, b.y - r * 0.75, b.x + r * 0.75, b.y + r * 0.75] as Box }));
   for (const v of visible) if (v.n.kind === "artist") for (let i = 0; i < 4; i++) crossed.push(v.b); // an artist counts for four
   const clutter = (box: Box) => crossed.reduce((sum, q) => sum + Number(q.x > box[0] && q.x < box[2] && q.y > box[1] && q.y < box[3]), 0);
   const taken: Box[] = [];
@@ -349,6 +422,7 @@ export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, { tree, 
   ctx.textBaseline = "top";
   ctx.lineJoin = "round";
   for (const { n, b, r } of visible) {
+    if (host && n !== host.n && Math.hypot(b.x - host.b.x, b.y - host.b.y) < clearing + b.r) continue; // under the albums
     const chosen = first(n.id) > 0;
     const named = naming && (n.kind === "genre" || n.kind === "family");
     if (!chosen && !named && (b.r * k < (n.solo && n.kind !== "artist" ? 5 : LABEL_FROM[n.kind]) || !lit(n.id))) continue;
@@ -388,6 +462,35 @@ export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, { tree, 
     ctx.fillStyle = chosen || lit(n.id) ? p.text : p.quiet;
     ctx.fillText(n.label, spot[0], spot[1]);
   }
+}
+
+/** The way through the next songs, soonest first: a solid line with a light running ahead. */
+function route(ctx: CanvasRenderingContext2D, k: number, clock: number, at: Pt[], p: Palette, still: boolean) {
+  const ctrl = (a: Pt, b: Pt): Pt => ({ x: ((a.x + b.x) / 2) * 0.45, y: ((a.y + b.y) / 2) * 0.45 });
+  for (const [color, wide] of [[p.background, 5], [p.text, 1.6]] as const) {
+    ctx.beginPath();
+    ctx.moveTo(at[0].x, at[0].y);
+    for (let i = 1; i < at.length; i++) {
+      const c = ctrl(at[i - 1], at[i]);
+      ctx.quadraticCurveTo(c.x, c.y, at[i].x, at[i].y);
+    }
+    ctx.strokeStyle = color;
+    ctx.lineWidth = wide / k;
+    ctx.lineJoin = ctx.lineCap = "round";
+    ctx.stroke();
+  }
+  if (still) return;
+  const legs = at.length - 1;
+  const run = Math.min(legs - 1e-6, (clock * 1.1) % (legs + 1));
+  const leg = Math.floor(run);
+  const q = along(at[leg], ctrl(at[leg], at[leg + 1]), at[leg + 1], run - leg);
+  ctx.save();
+  ctx.translate(q.x, q.y);
+  ctx.rotate(clock * 3);
+  ctx.scale(13 / k, 13 / k);
+  ctx.fillStyle = p.text;
+  ctx.fill(p.you, "evenodd");
+  ctx.restore();
 }
 
 export type Pt = { x: number; y: number };

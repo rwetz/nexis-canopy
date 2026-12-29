@@ -16,13 +16,16 @@ import {
   PropertyList,
   readAppTokens,
   Skeleton,
+  toast,
   type StageFrame,
   useLoad,
   useTheme,
 } from "@nexis/design";
-import { aboutGenre, openPage, searchPage } from "./backend";
+import { aboutGenre, isRange, loadAlbums, openPage, playTracks, searchPage, type Source } from "./backend";
+import { useKept } from "./keep";
 import { makePalette } from "./music/paint";
 import { descendants, genreOf, nextDoor, titleCase } from "./music/tree";
+import { playBranch } from "./songs";
 import type { Family, GenreTree, Library, Players, Taxonomy, Track, TreeNode } from "./music/types";
 import { paintWorld, type World, WORLDS } from "./worlds/worlds";
 
@@ -58,6 +61,8 @@ export function Glyph({ node, className = "size-5" }: { node: TreeNode; classNam
 }
 
 function why(n: TreeNode, tree: GenreTree): string | null {
+  if (n.id === tree.side) return "The shows you follow on Spotify. They have no genres, so they grow on a tree of their own.";
+  if (n.artist?.faded) return "Forgotten: you saved their songs or follow them, but they are not among your most played any more.";
   if (n.family?.roots.length === 0 && n.kind === "family") return "Artists land here when nobody has written down a genre for them, or only one Canopy cannot place. Drag them where they belong and Canopy remembers.";
   if (n.drifting) return "Still finding out where they belong. They join the tree as soon as a genre turns up.";
   const parts: string[] = [];
@@ -73,6 +78,10 @@ export function Details({
   know,
   tracks,
   placed,
+  source,
+  full,
+  onAllow,
+  onPlayed,
   onPlace,
   onFly,
   onPlaylist,
@@ -84,6 +93,12 @@ export function Details({
   tracks: Track[];
   /** The listener put this artist here by hand. */
   placed: boolean;
+  source: Source;
+  /** May play, save and follow. Without it, `onAllow` asks for a sign-in. */
+  full: boolean;
+  onAllow: () => void;
+  /** What plays or comes next was changed. */
+  onPlayed: () => void;
   onPlace: (artistNode: string, genre: string | null) => void;
   onFly: (id: string) => void;
   onPlaylist: (id: string) => void;
@@ -91,11 +106,27 @@ export function Details({
 }) {
   const { tree, library } = view;
   const n = tree.nodes.get(id);
+  const songs = n?.kind === "artist" ? tracks.filter((t) => t.artists.some(([a]) => a === n.artist!.id)).slice(0, 4) : [];
+  const own = n?.artist && library.source === "spotify" ? `spotify:artist:${n.artist.id}` : null;
+  const { kept, toggle } = useKept(own ? [own, ...songs.map((s) => `spotify:track:${s.id}`)] : [], full);
+  const [starting, setStarting] = React.useState(false);
   if (!n) return null; // selected in another time range, and not in this one
+  const play = async (how: "now" | "later") => {
+    if (!full) return onAllow();
+    setStarting(true);
+    await playBranch(tree, id, source, how);
+    setStarting(false);
+    onPlayed();
+  };
+  const playSong = (song: Track) => {
+    if (!full) return onAllow();
+    playTracks([song.id]).then(onPlayed, (e: Error) => toast.error("Could not play this", { description: e.message }));
+  };
+  const picture = n.artist?.image ?? n.show?.image;
+  const web = n.artist?.url ?? n.show?.url;
   const parent = n.parent ? tree.nodes.get(n.parent) : undefined;
   const artists = artistsOn(tree, id);
   const related = n.kind === "artist" ? n.also.map((a) => tree.nodes.get(a)!) : artists.slice(0, 6);
-  const songs = n.kind === "artist" ? tracks.filter((t) => t.artists.some(([a]) => a === n.artist!.id)).slice(0, 4) : [];
   const genre = n.kind === "genre" ? genreOf(n) : null;
   const note = why(n, tree);
   return (
@@ -107,7 +138,7 @@ export function Details({
           <Icon name="close" />
         </Button>
       </div>
-      {n.artist?.image && <img src={n.artist.image} alt="" className="max-h-56 w-full rounded-lg object-contain" />}
+      {picture && <img src={picture} alt="" className="max-h-56 w-full rounded-lg object-contain" />}
       {(n.rare || n.solo) && (
         <div className="flex flex-wrap gap-inline">
           {n.rare && <Badge variant="secondary">Rare find</Badge>}
@@ -116,11 +147,13 @@ export function Details({
       )}
       {note && <p className="text-ui">{note}</p>}
       {genre && <About genre={genre} />}
-      {n.kind === "artist" ? (
+      {n.kind === "show" ? null : n.id === tree.side ? (
+        <PropertyList items={[{ label: "Shows", value: String(n.children.length) }]} />
+      ) : n.kind === "artist" ? (
         !n.drifting && (
           <PropertyList
             items={[
-              { label: "Your rank", value: `${n.artist!.rank} of ${library.artists.length}` },
+              ...(n.artist!.faded ? [] : [{ label: isRange(source) ? "Your rank" : "Place in the playlist", value: `${n.artist!.rank} of ${library.artists.filter((a) => !a.faded).length}` }]),
               { label: "Grows on", value: `${parent?.label ?? "–"}${placed ? " (your pick)" : n.guessed ? " (a guess)" : ""}` },
             ]}
           />
@@ -139,10 +172,19 @@ export function Details({
         <Group title="Your top songs of theirs">
           <div className="flex flex-col">
             {songs.map((t) => (
-              <Button key={t.id} variant="ghost" size="sm" className="justify-start" onClick={() => void openPage(t.url)}>
-                <Icon name="music" size="sm" />
-                <span className="truncate">{t.name}</span>
-              </Button>
+              <div key={t.id} className="flex items-center">
+                <Button variant="ghost" size="icon-sm" aria-label={`Play ${t.name}`} onClick={() => playSong(t)}>
+                  <Icon name="play" />
+                </Button>
+                <Button variant="ghost" size="sm" className="min-w-0 flex-1 justify-start px-1.5" aria-label={`Open ${t.name} in Spotify`} onClick={() => void openPage(t.url)}>
+                  <span className="truncate">{t.name}</span>
+                </Button>
+                {full && (
+                  <Button variant="ghost" size="icon-sm" aria-pressed={!!kept[`spotify:track:${t.id}`]} aria-label={`Save ${t.name}`} onClick={() => toggle(`spotify:track:${t.id}`, t.name)}>
+                    <Icon name="heart" active={!!kept[`spotify:track:${t.id}`]} />
+                  </Button>
+                )}
+              </div>
             ))}
           </div>
         </Group>
@@ -158,20 +200,39 @@ export function Details({
           </Chips>
         </Group>
       )}
+      {own && <Albums artist={n.artist!.id} />}
       {genre && <NextDoor tree={tree} know={know} genre={genre} />}
       {n.kind === "artist" && <Place node={n} tree={tree} know={know} placed={placed} onPlace={onPlace} />}
       <Chips>
+        {library.source === "spotify" && n.kind !== "show" && n.id !== tree.side && !n.drifting && (
+          <>
+            <Button variant="secondary" size="sm" disabled={starting} onClick={() => void play("now")}>
+              <Icon name="play" size="sm" active />
+              {n.kind === "artist" ? "Play" : "Play this branch"}
+            </Button>
+            <Button variant="secondary" size="sm" disabled={starting} onClick={() => void play("later")}>
+              <Icon name="queue" size="sm" />
+              Queue
+            </Button>
+          </>
+        )}
+        {own && (
+          <Button variant="secondary" size="sm" aria-pressed={!!kept[own]} onClick={() => (full ? toggle(own, n.label) : onAllow())}>
+            <Icon name={kept[own] ? "check" : "user-add"} size="sm" />
+            {kept[own] ? "Following" : "Follow"}
+          </Button>
+        )}
         <Button variant="secondary" size="sm" onClick={() => onFly(id)}>
           Fly here
         </Button>
-        {n.kind !== "artist" && library.source === "spotify" && (
+        {(n.kind === "genre" || n.kind === "family") && n.id !== tree.side && library.source === "spotify" && (
           <Button variant="secondary" size="sm" onClick={() => onPlaylist(id)}>
             <Icon name="music" size="sm" />
             Make a playlist
           </Button>
         )}
-        {n.artist?.url && (
-          <Button variant="secondary" size="sm" onClick={() => void openPage(n.artist!.url!)}>
+        {web && (
+          <Button variant="secondary" size="sm" onClick={() => void openPage(web)}>
             Open in Spotify
           </Button>
         )}
@@ -210,6 +271,41 @@ function About({ genre }: { genre: string }) {
         </Button>
       </Chips>
     </div>
+  );
+}
+
+/** Their albums as small whole covers, each a way back to Spotify. The canvas shows the same ones up close. */
+function Albums({ artist }: { artist: string }) {
+  const { state, reload } = useLoad(() => loadAlbums(artist), [artist]);
+  if (state.status === "ready" && !state.data.length) return null;
+  return (
+    <Group title="Albums">
+      {state.status === "loading" && <Skeleton className="h-14 w-full" />}
+      {state.status === "error" && (
+        <div className="flex items-center justify-between gap-row text-ui">
+          <span>{state.error.message}</span>
+          <Button variant="secondary" size="xs" onClick={reload}>
+            Retry
+          </Button>
+        </div>
+      )}
+      {state.status === "ready" && (
+        <div className="grid grid-cols-5 gap-1.5">
+          {state.data.map((a) => (
+            <button
+              key={a.id}
+              type="button"
+              title={a.year ? `${a.name}, ${a.year}` : a.name}
+              aria-label={`Open ${a.name} in Spotify`}
+              className="aspect-square rounded-sm bg-foreground/10 outline-none transition-transform hover:scale-110 focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
+              onClick={() => void openPage(a.url)}
+            >
+              {a.image && <img src={a.image} alt="" loading="lazy" className="size-full rounded-sm object-contain" />}
+            </button>
+          ))}
+        </div>
+      )}
+    </Group>
   );
 }
 

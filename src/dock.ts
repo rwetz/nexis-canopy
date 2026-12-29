@@ -16,4 +16,4 @@ export const CORNERS: { id: Corner; label: string }[] = [
 export type Dock = { corner: Corner; compact: boolean; shown: boolean; listen: boolean };
 export const DOCK: Dock = { corner: "top-right", compact: false, shown: true, listen: true };
 /** In rem, so the card follows the interface size. */
-export const CARD = { width: 17, height: 17.5, small: { width: 15, height: 4 } };
+export const CARD = { width: 17, height: 19.5, small: { width: 15, height: 4 } };

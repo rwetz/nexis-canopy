@@ -11,14 +11,15 @@
  */
 
 import * as React from "react";
-import { animate, AnimatePresence, m, useMotionValue, useSpring, useTransform, useVelocity } from "motion/react";
-import { Button, cn, GlassPanel, Icon, type IconName, Skeleton, useReducedMotion } from "@nexis/design";
+import { animate, AnimatePresence, m, useDragControls, useMotionValue, useSpring, useTransform, useVelocity } from "motion/react";
+import { Button, cn, GlassPanel, Icon, type IconName, Skeleton, Slider, useReducedMotion } from "@nexis/design";
 import { openPage, type Profile } from "./backend";
 import { BOUNCE, SOFT } from "./bounce";
 import { CARD, type Corner, CORNERS, type Dock } from "./dock";
 import type { Sound } from "./music/sound";
 import type { GenreTree } from "./music/types";
-import type { Live } from "./Spotify";
+import { useKept } from "./keep";
+import { type Clock, heardTo, type Live } from "./Spotify";
 
 const rem = () => parseFloat(getComputedStyle(document.documentElement).fontSize);
 
@@ -60,6 +61,7 @@ export function PlayingCard({
   dock,
   small,
   lifted,
+  full,
   onDock,
   onFly,
   onSignIn,
@@ -73,11 +75,14 @@ export function PlayingCard({
   small: boolean;
   /** Above the toolbar, when a bottom corner has no room beside it. */
   lifted: boolean;
+  /** May control what plays and save songs. */
+  full: boolean;
   onDock: (d: Partial<Dock>) => void;
   onFly: (id: string) => void;
   onSignIn: () => void;
 }) {
   const reduced = useReducedMotion() ?? false;
+  const grip = useDragControls();
   const box = React.useRef<HTMLDivElement>(null);
   const x = useMotionValue(0);
   const y = useMotionValue(0);
@@ -128,6 +133,10 @@ export function PlayingCard({
   const face = faceOf(live, onSignIn);
   const lit = face?.tone === "live";
   const track = live.playing?.track;
+  const song = track ? `spotify:track:${track.id}` : "";
+  const { kept, toggle } = useKept(song ? [song] : [], full);
+  const on = !!live.playing?.on;
+  const controls = full && (live.status === "playing" || live.status === "idle");
   const at = track?.artists.map(([id]) => `artist:${id}`).find((id) => tree?.nodes.has(id));
   const color = (lit && at && tree!.nodes.get(at)!.family?.color) || (lit ? "var(--foreground)" : "color-mix(in oklab, var(--muted-foreground) 55%, transparent)");
 
@@ -160,6 +169,10 @@ export function PlayingCard({
         transition={SOFT}
         whileDrag={{ scale: 1.05 }}
         drag
+        dragListener={false}
+        dragControls={grip}
+        // the song's own slider must not take the card along
+        onPointerDown={(e: React.PointerEvent) => !(e.target as Element).closest("[data-still]") && grip.start(e)}
         dragMomentum={false}
         onDragStart={() => {
           dragged.current = true;
@@ -258,8 +271,20 @@ export function PlayingCard({
           {!small && (
             <>
               <Wave sound={sound} color={color} mode={lit ? "live" : "still"} className="min-h-0 w-full flex-1" />
+              {live.status === "playing" && live.playing!.length !== null && <Seek key={face!.key} clock={live.clock} onSeek={full ? (at) => void live.act("seek", at) : undefined} />}
               <div className="flex items-center justify-between">
-                {face?.action ? (
+                {controls ? (
+                  <div role="group" aria-label="Player" className="flex items-center gap-0.5">
+                    <Tiny icon="skip-back" label="Previous song" onClick={() => void live.act("previous")} />
+                    <Play on={on} onClick={() => void live.act(on ? "pause" : "play")} />
+                    <Tiny icon="skip-forward" label="Next song" onClick={() => void live.act("next")} />
+                    {track && <Tiny icon="heart" active={!!kept[song]} label={kept[song] ? "Remove from your songs" : "Save to your songs"} onClick={() => toggle(song, track.name)} />}
+                  </div>
+                ) : live.status === "playing" ? (
+                  <Button size="xs" variant="ghost" onClick={onSignIn}>
+                    Allow controls
+                  </Button>
+                ) : face?.action ? (
                   <Button size="sm" variant={live.status === "off" ? "brand" : "secondary"} onClick={face.action.run}>
                     {face.action.label}
                   </Button>
@@ -270,6 +295,7 @@ export function PlayingCard({
               </div>
             </>
           )}
+          {small && controls && <Play on={on} onClick={() => void live.act(on ? "pause" : "play")} />}
           {small && <Tiny icon="expand" label="Make the card big" onClick={() => onDock({ compact: false })} />}
         </GlassPanel>
       </m.div>
@@ -277,11 +303,53 @@ export function PlayingCard({
   );
 }
 
-const Tiny = ({ icon, label, onClick }: { icon: IconName; label: string; onClick: () => void }) => (
-  <Button variant="ghost" size="icon-xs" aria-label={label} onClick={onClick}>
-    <Icon name={icon} />
+const Tiny = ({ icon, label, active, onClick }: { icon: IconName; label: string; active?: boolean; onClick: () => void }) => (
+  <Button variant="ghost" size="icon-sm" aria-label={label} aria-pressed={active} onClick={onClick}>
+    <Icon name={icon} active={active} />
   </Button>
 );
+
+/** The one button of the player that swaps its picture, with a pop. */
+const Play = ({ on, onClick }: { on: boolean; onClick: () => void }) => (
+  <Button variant="secondary" size="icon-sm" className="rounded-full" aria-label={on ? "Pause" : "Play"} onClick={onClick}>
+    <m.span key={String(on)} className="grid place-items-center" initial={{ scale: 0.4 }} animate={{ scale: 1 }} transition={BOUNCE}>
+      <Icon name={on ? "pause" : "play"} active />
+    </m.span>
+  </Button>
+);
+
+const minutes = (ms: number) => `${Math.floor(ms / 60_000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
+
+/** How far the song is, and a slider to go elsewhere in it. */
+function Seek({ clock, onSeek }: { clock: React.RefObject<Clock | null>; onSeek?: (at: number) => void }) {
+  const [now, setNow] = React.useState(() => ({ at: clock.current ? heardTo(clock.current) : 0, length: clock.current?.length ?? 1 }));
+  const [held, setHeld] = React.useState<number | null>(null);
+  React.useEffect(() => {
+    const timer = setInterval(() => clock.current && setNow({ at: heardTo(clock.current), length: clock.current.length }), 500);
+    return () => clearInterval(timer);
+  }, [clock]);
+  const at = held ?? now.at;
+  return (
+    <div data-still className="flex cursor-default items-center gap-2 text-caption tabular-nums text-muted-foreground">
+      <span className="w-8">{minutes(at)}</span>
+      <Slider
+        thumbLabel="Position in the song"
+        valueText={minutes}
+        value={[at]}
+        max={now.length}
+        step={1000}
+        disabled={!onSeek}
+        onValueChange={([v]) => setHeld(v)}
+        onValueCommit={([v]) => {
+          onSeek?.(v);
+          setNow({ ...now, at: v });
+          setHeld(null);
+        }}
+      />
+      <span className="w-8 text-right">{minutes(now.length)}</span>
+    </div>
+  );
+}
 
 /** The listener's own picture. It nods with the bass. */
 function Face({ profile, sound, moving, className }: { profile: Profile | null; sound: Sound; moving: boolean; className: string }) {

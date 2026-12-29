@@ -21,8 +21,13 @@ built but new. See [the scope](docs/SCOPE.md).
 - A playing card with your picture, the song and a line that moves with your computer's sound (Windows); drag it to any corner
 - Every genre moves the way it sounds: slow waves for jazz, a jagged line for hip-hop
 - Seasons plays your year as a film: what grew, and what fell away
-- Turn any branch into a private playlist
-- Run through your last plays
+- Play, pause, skip and seek from the card, or play and queue a whole branch
+- Turn any branch into a private playlist, with a picture of the branch as its cover
+- See the path through your next songs, and fly along with the music
+- Bring back forgotten artists: saved or followed, no longer played, as faded leaves
+- Watch your library grow year by year, or colour the tree by decade
+- Grow a tree from one of your playlists, and a small one from your podcasts
+- Zoom in on an artist until their albums stand around them
 - Drag an artist to another genre if it is in the wrong place
 - Every genre explained by Wikipedia, with the genres next door you do not have yet
 - Zoom in to reveal smaller genres, then artists; double-click to fly to a branch
@@ -54,7 +59,8 @@ You need Spotify Premium, and one free app of your own in Spotify's dashboard.
 
 To let a friend use your app entry (up to five people), add them under User
 Management there. Your sign-in stays in your system's keychain. Genres come from
-Wikidata and MusicBrainz, which only see artist IDs. Disconnect deletes
+Wikidata, MusicBrainz and ListenBrainz, which see artist IDs, and for small artists
+their name, but never your account. Disconnect deletes
 everything but the client ID, so you never have to paste it again.
 
 ## Development

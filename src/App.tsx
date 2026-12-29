@@ -76,15 +76,20 @@ import { PlayingCard } from "./Card";
 import { CARD, type Corner, CORNERS, DOCK, type Dock } from "./dock";
 import { PlaylistDialog } from "./Playlist";
 import { FilmBar, useFilm } from "./Seasons";
-import { loadGenres, loadLibrary, loadTracks, markWelcomeSeen, readAmbient, readDock, readPlacings, readWorld, saveAmbient, saveDock, savePlacings, saveWorld, welcomeSeen } from "./backend";
+import { isRange, loadAlbums, loadGenres, loadLibrary, loadTracks, markWelcomeSeen, openPage, readAmbient, readDock, readPlacings, readWorld, saveAmbient, saveDock, savePlacings, saveWorld, type Source, welcomeSeen } from "./backend";
 import { ConnectDialog, type Spotify, SpotifySettings, useGenreFill, useLive, useProfile, useSpotify } from "./Spotify";
 import { Details, Finds, finds, type Knowledge, schemeOf, WorldPicker } from "./Panels";
+import { type Layer, LAYERS, LayersButton, PlaylistPicker, playlistSource, Strip, useLayers } from "./Layers";
+import { Covers } from "./music/covers";
 import { layout, type Placed, ringsOf } from "./music/layout";
 import { Motion } from "./music/motion";
 import { type Sound, useSound } from "./music/sound";
 import { type Focus, type Live, makePalette, type Palette, paint } from "./music/paint";
+import { DECADES, decadeTint, PODCASTS, withPodcasts } from "./music/shelf";
 import { buildTree, descendants, genreOf, lineage } from "./music/tree";
-import type { GenreTree, Library, Placings, TimeRange } from "./music/types";
+import { branchPicture } from "./picture";
+import { playBranch } from "./songs";
+import type { Family, GenreTree, Library, Placings, PlaylistInfo, TimeRange } from "./music/types";
 import { worldById, WORLDS } from "./worlds/worlds";
 
 const RANGES: { id: TimeRange; label: string }[] = [
@@ -92,10 +97,16 @@ const RANGES: { id: TimeRange; label: string }[] = [
   { id: "medium_term", label: "6 months" },
   { id: "long_term", label: "1 year" },
 ];
-const KIND_ICON = { you: "user", family: "layers", genre: "tag", artist: "users" } as const;
+const KIND_ICON = { you: "user", family: "layers", genre: "tag", artist: "users", show: "mic" } as const;
+const KIND_GROUP = { you: "Genres", family: "Genres", genre: "Genres", artist: "Artists", show: "Podcasts" } as const;
+/** Everything that has a colour of its own besides the genres. */
+const COLOURS: Family[] = [PODCASTS, ...DECADES.map((d) => ({ id: d.id, label: d.label, color: d.color, shape: PODCASTS.shape, roots: [] }))];
+const paletteOf = (know: Knowledge, world: string, dark: boolean) => makePalette([...know.families, ...COLOURS], schemeOf(worldById(world), dark));
 const artistOf = (node: string) => node.slice("artist:".length);
 /** The last plays shown as a path: more would be a tangle. */
 const HOPS = 16;
+/** The next songs shown as a path, the current one included. */
+const AHEAD = 6;
 const NO_TRACKS: never[] = [];
 
 type View = { tree: GenreTree; home: Map<string, Placed>; library: Library; know: Knowledge; placings: Placings };
@@ -104,6 +115,8 @@ export default function App() {
   const theme = useTheme();
   const stage = React.useRef<StageHandle>(null);
   const [range, setRange] = React.useState<TimeRange>("medium_term");
+  const [playlist, setPlaylist] = React.useState<PlaylistInfo | null>(null);
+  const source: Source = playlist ? playlistSource(playlist) : range;
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = React.useState(false);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
@@ -118,20 +131,30 @@ export default function App() {
   useCommandPaletteShortcut(() => setPaletteOpen((o) => !o));
 
   const genres = useLoad(loadGenres, []);
-  const library = useLoad(() => loadLibrary(range), [range]);
+  const library = useLoad(() => loadLibrary(source), [source]);
   const tracks = useLoad(() => loadTracks(range), [range]);
   const spotify = useSpotify(
     () => {
       library.reload();
       tracks.reload();
     },
-    () => setPlacings({}),
+    () => {
+      setPlacings({});
+      setPlaylist(null);
+      layers.clear();
+    },
   );
+  const allow = () => spotify.setDialogOpen(true);
   const live = useLive(spotify);
   const me = useProfile(spotify);
   // whatever Spotify says, the line follows the computer: a new song or a click on the window wakes it after a long silence
   const sound = useSound(dock.listen && dock.shown, live.playing?.on ? live.playing.track?.id : live.status);
-  const fill = useGenreFill(library.state.status === "ready" ? library.state.data : null, range);
+  const fill = useGenreFill(library.state.status === "ready" ? library.state.data : null, source);
+  const layers = useLayers(live, library.state.status === "ready" && (library.state.data.waiting === 0 || (fill.waiting === 0 && !!fill.library && fill.library.artists.every((a) => !a.looking)) || !!fill.stuck));
+  const setLayer = (layer: Layer, on: boolean) => {
+    if (on && layer !== "follow" && !(layer === "recent" ? live.may : spotify.full)) return allow();
+    layers.set(layer, on);
+  };
   // A load that failed because Spotify ended the sign-in changes the connection too.
   const failed = library.state.status === "error";
   const recheck = React.useEffectEvent(spotify.reload);
@@ -144,13 +167,16 @@ export default function App() {
   const built = React.useMemo<View | null>(() => {
     if (genres.state.status !== "ready" || !fill.library) return null;
     const know = genres.state.data;
-    const library = frame ? { ...fill.library, artists: frame.artists } : fill.library;
+    const mine = new Set(fill.library.artists.map((a) => a.id));
+    // forgotten artists belong to what you listen to, not to one playlist
+    const ghosts = isRange(source) ? layers.ghosts.filter((a) => !mine.has(a.id)) : [];
+    const library = { ...fill.library, artists: frame ? frame.artists : ghosts.length ? [...fill.library.artists, ...ghosts] : fill.library.artists };
     // whoever has a place keeps it, unless the listener just moved somebody or it is another library
     const before = shown && shown.placings === placings && shown.library.source === library.source ? shown.tree : undefined;
-    const tree = buildTree(library.artists, know.taxonomy, know.families, { players: know.players, placings, before });
+    const tree = withPodcasts(buildTree(library.artists, know.taxonomy, know.families, { players: know.players, placings, before }), frame ? [] : layers.shows);
     return { tree, home: layout(tree), library, know, placings };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `shown` is only the starting point, not a reason to build again
-  }, [genres.state, fill.library, placings, frame]);
+  }, [genres.state, fill.library, placings, frame, layers.ghosts, layers.shows]);
   if (built && built !== shown) setShown(built);
   const state = ((): Load<View> => {
     if (genres.state.status === "error") return genres.state;
@@ -187,17 +213,18 @@ export default function App() {
     if (shown && !moved.current) stage.current?.fit();
   }, [shown]);
 
-  const [flight, setFlight] = React.useState<{ id: string } | null>(null);
+  const [flight, setFlight] = React.useState<{ id: string; close?: number } | null>(null);
   const flyTo = (id: string) => {
     if (!shown?.home.has(id)) return;
-    setSelectedId(id);
     moved.current = true;
-    setFlight({ id });
+    // already there: go one level closer, to the albums
+    setFlight({ id, close: id === selectedId && id.startsWith("artist:") && flight?.id === id && flight.close !== 5 ? 5 : undefined });
+    setSelectedId(id);
   };
-  const fly = React.useEffectEvent((id: string) => shown && stage.current?.flyTo(branchBounds(shown, id)));
+  const fly = React.useEffectEvent((id: string, close?: number) => shown && stage.current?.flyTo(branchBounds(shown, id, close)));
   // after the render that opens the details card, so the flight clears it
   React.useEffect(() => {
-    if (flight) fly(flight.id);
+    if (flight) fly(flight.id, flight.close);
   }, [flight]);
 
   const place = (node: string, genre: string | null) => {
@@ -245,15 +272,32 @@ export default function App() {
     const here = (id: string) => (shown?.tree.nodes.has(`artist:${id}`) ? `artist:${id}` : null);
     const now = (live.playing?.on ? live.playing.track : null)?.artists.map(([id]) => here(id)).find((id) => id) ?? null;
     const trail = (live.recent ?? []).map((t) => t.artists.map(([id]) => here(id)).find((id) => id)).filter((id): id is string => !!id);
-    return { now, trail: trail.filter((id, i) => id !== trail[i - 1]).slice(0, HOPS).reverse(), fresh: new Set(frame?.fresh) };
-  }, [live.playing, live.recent, shown, frame]);
+    const next = (layers.ahead ?? []).slice(0, AHEAD - 1).map((t) => t.artists.map(([id]) => here(id)).find((id) => id)).filter((id): id is string => !!id);
+    const ahead = layers.ahead ? [...(now ? [now] : []), ...next].filter((id, i, all) => id !== all[i - 1]) : [];
+    const tint = layers.shelf && shown ? decadeTint(shown.tree, [...layers.shelf.songs, ...(tracks.state.status === "ready" ? tracks.state.data : NO_TRACKS)]) : null;
+    return { now, trail: trail.filter((id, i) => id !== trail[i - 1]).slice(0, HOPS).reverse(), ahead, tint, fresh: new Set(frame?.fresh) };
+  }, [live.playing, live.recent, shown, frame, layers.ahead, layers.shelf, tracks.state]);
 
-  const startFilm = () => {
+  // Follow along: the view goes where the music goes. An older selection would dim it.
+  const follow = layers.has("follow");
+  const watch = React.useEffectEvent((id: string) => {
+    if (film.loading || film.frame || !shown?.home.has(id)) return;
+    moved.current = true;
+    setTouring(false);
+    setSelectedId(null);
+    setFlight({ id, close: 12 });
+  });
+  React.useEffect(() => {
+    if (follow && scene.now) watch(scene.now);
+  }, [follow, scene.now]);
+
+  const startFilm = (kind: "seasons" | "years") => {
+    if (kind === "years" && !spotify.full) return allow();
     setTouring(false);
     setSelectedId(null);
     setFindsOpen(false);
     moved.current = false;
-    film.start();
+    film.start(kind);
   };
 
   // The card's corner decides where everything else goes: the finds share its side, the time range and the details take the other.
@@ -267,11 +311,11 @@ export default function App() {
   const low = !!card && vertical === "bottom";
   const lifted = low && room.width < 64; // no room beside the toolbar
   const slide = low && !lifted ? (side === "right" ? -1 : 1) * (card.width / 2) : 0;
-  const inset = { [side]: room.unit * (findsOpen ? 19 : card && !small ? (selectedId ? 18.5 : 8) : 1.5), [other]: room.unit * (selectedId ? 21.5 : 1.5), bottom: room.unit * (filming ? 7.75 : 4.5) } as { left: number; right: number; bottom: number };
+  const inset = { [side]: room.unit * (findsOpen ? 19 : card && !small ? (selectedId ? 18.5 : 8) : 1.5), [other]: room.unit * (selectedId ? 21.5 : 1.5), bottom: room.unit * ((filming ? (film.kind === "years" ? 9 : 7.75) : 4.5) + (filming ? 0 : (layers.shelf ? 3 : 0) + (layers.ahead ? 3 : 0))) } as { left: number; right: number; bottom: number };
   const refit = React.useEffectEvent(() => {
     if (!moved.current) stage.current?.fit();
   });
-  React.useEffect(() => refit(), [dock.corner, small, dock.shown, filming, findsOpen]);
+  React.useEffect(() => refit(), [dock.corner, small, dock.shown, filming, findsOpen, !!layers.shelf, !!layers.ahead]);
 
   return (
     <div data-app-shell className="flex h-full flex-col bg-background text-foreground">
@@ -324,7 +368,8 @@ export default function App() {
                 </EmptyHeader>
               </Empty>
             ) : (
-              <TreeView view={view} stage={stage} 
+              <TreeView view={view} stage={stage}
+                covers={spotify.account?.kind === "connected"}
                 onMove={() => {
                   moved.current = true;
                   setTouring(false);
@@ -341,12 +386,24 @@ export default function App() {
         )}
         <GlassScope glass>
           <Pop at={other} className={cn("absolute top-4 flex max-w-[calc(100%-2rem)] items-center gap-row", other === "left" ? "left-4" : "right-4 flex-row-reverse")}>
-            {!filming && <GlassSegmented label="Time range" size="sm" value={range} onChange={setRange} segments={RANGES} />}
+            {!filming &&
+              (playlist ? (
+                <GlassToolbar aria-label="Where the tree grows from" className="max-w-72">
+                  <span className="min-w-0 truncate px-2 text-ui">From {playlist.name}</span>
+                  <GlassToolbarButton icon="close" aria-label="Back to your listening" onClick={() => setPlaylist(null)} />
+                </GlassToolbar>
+              ) : (
+                <>
+                  <GlassSegmented label="Time range" size="sm" value={range} onChange={setRange} segments={RANGES} />
+                  {spotify.account?.kind === "connected" && <PlaylistPicker full={spotify.full} onAllow={allow} onPick={setPlaylist} />}
+                </>
+              ))}
             {spotify.account?.kind !== "expired" && <SourceNote shown={shown?.library ?? null} loading={library.state.status === "loading"} fill={fill} spotify={spotify} />}
           </Pop>
 
           <div className="pointer-events-none absolute inset-x-4 bottom-4 z-20 flex justify-center">
-            <m.div className="pointer-events-auto max-w-full" initial={{ y: 60, x: `${slide}rem` }} animate={{ y: 0, x: `${slide}rem` }} transition={BOUNCE}>
+            <m.div className="pointer-events-auto flex max-w-full flex-col items-center gap-2" initial={{ y: 60, x: `${slide}rem` }} animate={{ y: 0, x: `${slide}rem` }} transition={BOUNCE}>
+              {!filming && <Strip layers={layers} tree={shown?.tree ?? null} onFly={flyTo} />}
               <AnimatePresence mode="popLayout" initial={false}>
                 {filming ? (
                   <Pop key="film">
@@ -363,17 +420,18 @@ export default function App() {
                       <GlassToolbarButton icon={touring ? "stop" : "navigate"} active={touring} onClick={() => setTouring(!touring)}>
                         Tour
                       </GlassToolbarButton>
-                      <GlassToolbarButton icon="leaf" onClick={startFilm}>
+                      <GlassToolbarButton icon="leaf" onClick={() => startFilm("seasons")}>
                         Seasons
                       </GlassToolbarButton>
+                      {spotify.account?.kind === "connected" && (
+                        <GlassToolbarButton icon="hourglass" onClick={() => startFilm("years")}>
+                          Years
+                        </GlassToolbarButton>
+                      )}
                       <GlassToolbarButton icon="star" active={findsOpen} onClick={() => setFindsOpen(!findsOpen)}>
                         Finds
                       </GlassToolbarButton>
-                      {live.may && (
-                        <GlassToolbarButton icon="history" active={!!live.recent} onClick={live.toggleRecent}>
-                          Last plays
-                        </GlassToolbarButton>
-                      )}
+                      {spotify.account?.kind === "connected" && <LayersButton layers={layers} onSet={setLayer} />}
                       <GlassPopover>
                         <GlassPopoverTrigger asChild>
                           <GlassToolbarButton icon="shapes">World</GlassToolbarButton>
@@ -412,6 +470,13 @@ export default function App() {
                   know={shown.know}
                   tracks={tracks.state.status === "ready" ? tracks.state.data : NO_TRACKS}
                   placed={artistOf(selectedId) in placings}
+                  source={source}
+                  full={spotify.full}
+                  onAllow={allow}
+                  onPlayed={() => {
+                    live.refresh();
+                    setTimeout(layers.again, 700);
+                  }}
                   onPlace={place}
                   onFly={flyTo}
                   onPlaylist={setBranch}
@@ -430,6 +495,7 @@ export default function App() {
                 tree={shown?.tree ?? null}
                 dock={dock}
                 small={small}
+                full={spotify.full}
                 lifted={lifted}
                 onDock={(d) => setDock({ ...dock, ...d })}
                 onFly={flyTo}
@@ -442,7 +508,7 @@ export default function App() {
         </GlassScope>
       </main>
 
-      {branch && shown?.tree.nodes.has(branch) && <PlaylistDialog tree={shown.tree} branch={branch} label={shown.tree.nodes.get(branch)!.label} spotify={spotify} onClose={() => setBranch(null)} />}
+      {branch && shown?.tree.nodes.has(branch) && <PlaylistDialog tree={shown.tree} branch={branch} label={shown.tree.nodes.get(branch)!.label} source={source} draw={() => branchPicture(shown.tree, shown.home, branch, branchBounds(shown, branch), paletteOf(shown.know, world, theme.resolvedMode === "dark"))} spotify={spotify} onClose={() => setBranch(null)} />}
       {/* opposite the card, so a message never lands on it */}
       <Toaster position={dock.corner === "bottom-right" ? "bottom-left" : "bottom-right"} offset={{ bottom: "4.75rem", left: "1rem", right: "1rem" }} />
       <SettingsSheet dock={dock} onDock={(d) => setDock({ ...dock, ...d })} open={settingsOpen} onOpenChange={setSettingsOpen} spotify={spotify} ambient={ambient} onAmbient={setAmbient} world={shown && <WorldPicker value={world} onChange={setWorld} families={shown.know.families} />} />
@@ -484,15 +550,31 @@ export default function App() {
             .map((n) => ({
               id: n.id,
               label: n.label,
-              group: n.kind === "artist" ? "Artists" : "Genres",
+              group: KIND_GROUP[n.kind],
               icon: KIND_ICON[n.kind],
               keywords: n.artist?.genres,
               run: () => flyTo(n.id),
             })),
-          ...RANGES.map((r) => ({ id: `range-${r.id}`, label: `Show the last ${r.label}`, group: "View", icon: "clock" as const, run: () => setRange(r.id) })),
+          ...RANGES.map((r) => ({ id: `range-${r.id}`, label: `Show the last ${r.label}`, group: "View", icon: "clock" as const, run: () => { setPlaylist(null); setRange(r.id); } })),
+          ...(live.status === "playing" && spotify.full
+            ? [
+                { id: "play", label: live.playing!.on ? "Pause" : "Play", group: "Spotify", icon: live.playing!.on ? ("pause" as const) : ("play" as const), run: () => void live.act(live.playing!.on ? "pause" : "play") },
+                { id: "next", label: "Next song", group: "Spotify", icon: "skip-forward" as const, run: () => void live.act("next") },
+                { id: "previous", label: "Previous song", group: "Spotify", icon: "skip-back" as const, run: () => void live.act("previous") },
+              ]
+            : []),
+          ...(shown && selectedId && spotify.full && shown.tree.nodes.has(selectedId) && !selectedId.startsWith("show:") && selectedId !== shown.tree.side
+            ? [{ id: "play-branch", label: `Play ${shown.tree.nodes.get(selectedId)!.label}`, group: "Spotify", icon: "play" as const, run: () => void playBranch(shown.tree, selectedId, source, "now").then(live.refresh) }]
+            : []),
+          ...(spotify.account?.kind === "connected"
+            ? [
+                ...LAYERS.map((l) => ({ id: `layer-${l.id}`, label: `${layers.has(l.id) ? "Hide" : "Show"}: ${l.label}`, group: "Layers", icon: l.icon, run: () => setLayer(l.id, !layers.has(l.id)) })),
+                { id: "years", label: "Watch your library grow year by year", group: "View", icon: "hourglass" as const, run: () => startFilm("years") },
+              ]
+            : []),
           { id: "fit", label: "Show the whole tree", group: "View", icon: "expand", shortcut: "0", run: fit },
           { id: "tour", label: "Take the tour", group: "View", icon: "navigate", run: () => setTouring(true) },
-          { id: "seasons", label: "Watch your seasons grow", group: "View", icon: "leaf", run: startFilm },
+          { id: "seasons", label: "Watch your seasons grow", group: "View", icon: "leaf", run: () => startFilm("seasons") },
           { id: "card", label: dock.shown ? "Hide the playing card" : "Show the playing card", group: "Playing card", icon: "music", run: () => setDock({ ...dock, shown: !dock.shown }) },
           { id: "card-size", label: dock.compact ? "Make the playing card big" : "Make the playing card small", group: "Playing card", icon: "collapse", run: () => setDock({ ...dock, shown: true, compact: !dock.compact }) },
           ...CORNERS.map((c) => ({ id: `card-${c.id}`, label: `Playing card: ${c.label.toLowerCase()}`, group: "Playing card", icon: "music" as const, run: () => setDock({ ...dock, shown: true, corner: c.id }) })),
@@ -573,10 +655,12 @@ function SourceNote({ shown, loading, fill, spotify }: { shown: Library | null; 
   );
 }
 
-/** The world box around a node and everything on it. */
-function branchBounds({ tree, home }: View, id: string): Bounds {
+/** The world box around a node and everything on it, or only `close` times its own size. */
+function branchBounds({ tree, home }: Pick<View, "tree" | "home">, id: string, close?: number): Bounds {
   const n = tree.nodes.get(id);
-  const ids = n?.kind === "artist" && n.parent ? [id, n.parent] : [id, ...descendants(tree, id)];
+  const at = home.get(id);
+  if (close && at) return { minX: at.x - at.r * close, minY: at.y - at.r * close, maxX: at.x + at.r * close, maxY: at.y + at.r * close };
+  const ids = id === tree.root && tree.side ? [...tree.nodes.keys()] : n?.kind === "artist" && n.parent ? [id, n.parent] : [id, ...descendants(tree, id)];
   const pad = n?.solo ? 170 : n?.kind === "artist" ? 60 : 40;
   const b = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
   for (const i of ids) {
@@ -603,8 +687,11 @@ function TreeView({
   selectedId,
   onSelect,
   onFly,
+  covers: withCovers,
 }: {
   view: View;
+  /** Show an artist's albums up close. */
+  covers: boolean;
   stage: React.RefObject<StageHandle | null>;
   /** Keep turning and twinkling while nobody touches it. */
   ambient: boolean;
@@ -625,6 +712,7 @@ function TreeView({
   const reduced = useReducedMotion() ?? false;
   const [motion] = React.useState(() => new Motion());
   const [hoverId, setHoverId] = React.useState<string | null>(null);
+  const [covers] = React.useState(() => new Covers(loadAlbums, () => stage.current?.redraw()));
 
   React.useLayoutEffect(() => {
     motion.setTarget(view.tree, view.home);
@@ -633,9 +721,9 @@ function TreeView({
 
   // A canvas cannot read CSS variables: resolve them once per palette.
   const palette = React.useMemo(
-    () => makePalette(view.know.families, schemeOf(worldById(world), theme.resolvedMode === "dark")),
+    () => paletteOf(view.know, world, theme.resolvedMode === "dark"),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the epoch is what says the variables changed
-    [view.know.families, world, theme.paletteEpoch, theme.resolvedMode],
+    [view.know, world, theme.paletteEpoch, theme.resolvedMode],
   );
   const rings = React.useMemo(() => ringsOf(view.tree, view.home), [view]);
   // A new world opens out from you, over the one before it.
@@ -674,14 +762,17 @@ function TreeView({
         const alive = ambient && !reduced && (front || !!live.now);
         motion.turning = alive;
         const moving = motion.step(frame.dt, reduced);
+        const showing = withCovers && covers.step(view.tree, motion, frame, selectedId);
         const world = opening.current;
         world.t = reduced ? 1 : Math.min(1, world.t + frame.dt / 0.9);
         const leaving = world.from && world.t < 1 ? { ground: world.from.ground, t: world.t } : null;
-        if (motion.bodies.size === view.tree.nodes.size) paint(ctx, frame, { tree: view.tree, motion, rings, focus, palette, live, leaving, beat: reduced ? [] : sound.at(frame.time) });
-        return moving || !!leaving || alive;
+        if (motion.bodies.size === view.tree.nodes.size) paint(ctx, frame, { tree: view.tree, motion, rings, focus, palette, live, leaving, beat: reduced ? [] : sound.at(frame.time), covers: withCovers ? covers : undefined });
+        return moving || showing || !!leaving || alive;
       }}
       bounds={() => branchBounds(view, view.tree.root)}
       hitTest={(p, camera) => {
+        const cover = withCovers ? covers.hit(motion, p) : null;
+        if (cover) return cover.id;
         let best: { id: string; d: number } | null = null;
         for (const [id, b] of motion.bodies) {
           // small nodes stay easy to hit when zoomed out
@@ -691,15 +782,20 @@ function TreeView({
         return best?.id ?? null;
       }}
       onHover={(id) => {
-        motion.hover = id;
-        setHoverId(id);
+        covers.hover = id?.startsWith("album:") ? id : null;
+        motion.hover = covers.hover ? null : id;
+        setHoverId(motion.hover);
+        stage.current?.redraw();
       }}
       onSelect={(id) => {
+        const cover = id?.startsWith("album:") && covers.spots(motion).find((s) => s.id === id);
+        if (cover) return void openPage(cover.cover.url);
         if (id && !reduced) motion.ripple(id);
         onSelect(id === view.tree.root ? null : id);
       }}
-      onOpen={onFly}
+      onOpen={(id) => !id.startsWith("album:") && onFly(id)}
       onDragItem={(id, at, phase) => {
+        if (id.startsWith("album:")) return;
         if (phase === "start") return motion.grab(id, at);
         const n = view.tree.nodes.get(id);
         if (phase === "move") {

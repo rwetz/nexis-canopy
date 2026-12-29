@@ -130,6 +130,11 @@ pub async fn load_playlists(spotify: App<'_>) -> Result<Vec<Playlist>, String> {
 }
 
 #[tauri::command]
+pub async fn playlist_tracks(spotify: App<'_>, id: String) -> Result<Vec<Track>, String> {
+    work(spotify, move |s| s.playlist_tracks(&id)).await
+}
+
+#[tauri::command]
 pub async fn load_albums(spotify: App<'_>, artist: String) -> Result<Vec<Album>, String> {
     work(spotify, move |s| s.albums(&artist)).await
 }

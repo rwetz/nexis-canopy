@@ -162,7 +162,7 @@ impl Spotify {
         Ok(out)
     }
 
-    pub(super) fn artists_in_playlist(&self, id: &str) -> Result<Names, String> {
+    pub fn playlist_tracks(&self, id: &str) -> Result<Vec<Track>, String> {
         self.allowed()?;
         if !plain(id) {
             return Err("That is not a playlist.".into());
@@ -176,7 +176,11 @@ impl Spotify {
                 break;
             }
         }
-        let mut all = credited(songs.iter());
+        Ok(songs)
+    }
+
+    pub(super) fn artists_in_playlist(&self, id: &str) -> Result<Names, String> {
+        let mut all = credited(self.playlist_tracks(id)?.iter());
         all.truncate(MOST_GROWN);
         Ok(all)
     }

@@ -27,6 +27,8 @@ export type Artist = Genres & {
   image?: string | null;
   /** Their genres are still being looked up. */
   looking?: boolean;
+  /** Kept in Spotify, but no longer among the most played. */
+  faded?: true;
 };
 
 export type Track = {
@@ -37,7 +39,22 @@ export type Track = {
   album: string;
   image: string | null;
   url: string;
+  /** When it came out. */
+  year?: number | null;
 };
+
+/** What the listener keeps in Spotify. */
+export type Shelf = {
+  /** Newest first. `added` is a day, as in "2021-03-09". */
+  songs: (Track & { added: string })[];
+  /** IDs of the artists they follow. */
+  followed: string[];
+  /** Older songs that were not read. */
+  cut: number;
+};
+export type Album = { id: string; name: string; image: string | null; year: number | null; url: string };
+export type Show = { id: string; name: string; image: string | null; url: string };
+export type PlaylistInfo = { id: string; name: string; image: string | null; songs: number | null };
 
 /** What Spotify is doing right now. */
 export type Playing = {
@@ -48,8 +65,9 @@ export type Playing = {
   /** Name and artists of the listener's own file. */
   title: string | null;
   by: string | null;
-  /** Milliseconds until the song ends. */
-  left: number | null;
+  /** How far in it is and how long it is, in milliseconds. */
+  at: number | null;
+  length: number | null;
 };
 
 export type Library = {
@@ -74,7 +92,7 @@ export type Placings = Record<string, string>;
 export type TreeNode = {
   /** Stable across time ranges, so a node keeps its identity and glides. */
   id: string;
-  kind: "you" | "family" | "genre" | "artist";
+  kind: "you" | "family" | "genre" | "artist" | "show";
   label: string;
   /** The node's share of the whole tree, 0 to 1. */
   share: number;
@@ -83,6 +101,10 @@ export type TreeNode = {
   children: string[];
   depth: number;
   artist?: Artist & { rank: number };
+  /** A podcast on the side tree. */
+  show?: Show;
+  /** Kept but no longer played, or a genre with nobody else on it. */
+  faded?: true;
   /** An artist's other genres that are also in the tree. */
   also: string[];
   /** A genre few artists anywhere play. */
@@ -97,4 +119,5 @@ export type TreeNode = {
   drifting?: boolean;
 };
 
-export type GenreTree = { root: string; nodes: Map<string, TreeNode> };
+/** `side` is the middle of a small tree of its own, next to the big one. */
+export type GenreTree = { root: string; side?: string; nodes: Map<string, TreeNode> };

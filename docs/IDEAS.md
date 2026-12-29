@@ -32,10 +32,13 @@ first in each group. Spotify facts are in [SCOPE.md](SCOPE.md).
 | Built | Your top songs by an artist | Nothing new |
 | Built | What is this genre? (Wikipedia) and genres next door you do not have | Nothing new |
 | Built | **Playlist from a branch**: your top songs under a genre, as a private playlist | `playlist-modify-private`; it writes, so it asks first |
-| Next | **Follow along**: the view flies to whoever plays next | Nothing new |
-| Next | **Forgotten**: artists you follow or saved but no longer play, as faded leaves | `user-follow-read`, `user-library-read` |
-| Later | Decades: colour the tree by when your saved albums came out | `user-library-read` |
-| Later | Grow the tree from one playlist | `playlist-read-private` |
+| Built | Play, pause, skip, seek from the card; play or queue a branch | `user-modify-playback-state`, `user-read-playback-state` |
+| Built | **Up next** and **Follow along** | The same |
+| Built | An artist's albums around them, save and follow, playlist covers, podcasts | `user-library-modify`, `user-follow-modify`, `ugc-image-upload` |
+| Built | **Years**: your library growing year by year | `user-library-read` |
+| Built | **Forgotten**: artists you follow or saved but no longer play, as faded leaves | `user-follow-read`, `user-library-read` |
+| Built | Decades: colour the tree by when your songs came out | `user-library-read` |
+| Built | Grow the tree from one playlist | `playlist-read-private` |
 | Later | Compare with a friend: two trees, shared branches lit | They need to be one of your five allowed users |
 
 ## Left out

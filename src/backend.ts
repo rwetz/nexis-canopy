@@ -1,7 +1,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { IN_TAURI } from "@nexis/design";
 import { DOCK, type Dock } from "./dock";
-import type { Artist, Family, Genres, Library, Placings, Players, Playing, Taxonomy, TimeRange, Track } from "./music/types";
+import type { Album, Artist, Family, Genres, Library, Placings, Players, Playing, PlaylistInfo, Shelf, Show, Taxonomy, TimeRange, Track } from "./music/types";
 
 /**
  * Call a Rust command. In a browser (no Tauri) it resolves `fallback` when one
@@ -23,35 +23,70 @@ export async function call<T>(command: string, args?: Record<string, unknown>, f
 export type AppInfo = { name: string; version: string };
 export const appInfo = () => call<AppInfo>("app_info", undefined, { name: "browser", version: "0.0.0" });
 
-/** `live`: may read what is playing. `playlists`: may make private ones. `clientId` is remembered even after a disconnect. Expired: Spotify ended the sign-in (it does after 180 days), and one click renews it. */
-export type Connection = { kind: "none"; clientId: string | null } | { kind: "connected"; name: string | null; live: boolean; playlists: boolean; clientId: string } | { kind: "expired"; clientId: string };
+/** `live`: may read what is playing. `playlists`: may make private ones. `full`: also controls, the saved library and reading playlists. `clientId` is remembered even after a disconnect. Expired: Spotify ended the sign-in (it does after 180 days), and one click renews it. */
+export type Connection = { kind: "none"; clientId: string | null } | { kind: "connected"; name: string | null; live: boolean; playlists: boolean; full: boolean; clientId: string } | { kind: "expired"; clientId: string };
 
 export const connection = () => call<Connection>("connection", undefined, { kind: "none", clientId: null });
 /** Opens the browser and resolves once Spotify has answered. */
 export const connect = (clientId: string) => call<Connection>("connect", { clientId });
 export const cancelConnect = () => call<void>("cancel_connect");
 /** Forgets the account and everything loaded from it. */
-export const disconnect = () => call<void>("disconnect");
+export const disconnect = () => {
+  albums.clear();
+  return call<void>("disconnect");
+};
+
+/** Where a tree grows from: a time range, or one of the listener's playlists. */
+export type Source = TimeRange | `playlist:${string}`;
+export const isRange = (s: Source): s is TimeRange => !s.startsWith("playlist:");
 
 /** The listener's top artists, most played first: the sample until Spotify is connected. */
-export async function loadLibrary(range: TimeRange): Promise<Library> {
+export async function loadLibrary(range: Source | "saved" | "forgotten"): Promise<Library> {
   if ((await connection()).kind !== "none") return call<Library>("load_library", { range });
   const { default: sample } = await import("./data/sample-library.json");
   const genres = sample.artists as Record<string, string[]>;
-  const artists: Artist[] = sample.ranges[range].map((name) => ({ id: name, name, genres: genres[name] }));
+  const artists: Artist[] = sample.ranges[range as TimeRange].map((name) => ({ id: name, name, genres: genres[name] }));
   return { source: "sample", artists, waiting: 0 };
 }
 
 /** Look up a few more genres. Call again until `waiting` is 0. */
-export const moreGenres = (range: TimeRange) => call<{ genres: Record<string, Genres>; waiting: number }>("more_genres", { range });
+export const moreGenres = (range: string) => call<{ genres: Record<string, Genres>; waiting: number }>("more_genres", { range });
 
 /** The songs played most in a time range. The sample has none. */
 export const loadTracks = (range: TimeRange) => call<Track[]>("load_tracks", { range }, []);
 export const nowPlaying = () => call<Playing | null>("now_playing", undefined, null);
 export type Profile = { name: string | null; image: string | null };
 export const profile = () => call<Profile>("profile");
-/** Makes a private playlist in the listener's Spotify. Only ever call this from a button that says so. */
-export const createPlaylist = (name: string, tracks: string[]) => call<{ url: string }>("create_playlist", { name, tracks });
+/** Makes a private playlist in the listener's Spotify, with `cover` as a base64 JPEG. Only ever call this from a button that says so. */
+export const createPlaylist = (name: string, tracks: string[], cover: string | null) => call<{ url: string; covered: boolean }>("create_playlist", { name, tracks, cover });
+
+// The next four change what Spotify plays or keeps: only from a button that says so.
+export type Action = "play" | "pause" | "next" | "previous" | "seek";
+export const control = (action: Action, at?: number) => call<void>("control", { action, at: at === undefined ? null : Math.round(at) });
+export const playTracks = (tracks: string[]) => call<void>("play_tracks", { tracks });
+/** Returns how many were taken: it adds them one by one. */
+export const queueTracks = (tracks: string[]) => call<number>("queue_tracks", { tracks });
+/** Save a song or follow an artist, or undo it. */
+export const keep = (uri: string, on: boolean) => call<void>("keep", { uri, on });
+
+export const isKept = (uris: string[]) => call<boolean[]>("is_kept", { uris });
+/** The songs after this one, soonest first. */
+export const upNext = () => call<Track[]>("up_next");
+export const loadShelf = () => call<Shelf>("load_shelf");
+export const loadPlaylists = () => call<PlaylistInfo[]>("load_playlists");
+export const playlistTracks = (id: string) => call<Track[]>("playlist_tracks", { id });
+export const loadShows = () => call<Show[]>("load_shows");
+const albums = new Map<string, Promise<Album[]>>();
+/** Asked once per artist: the canvas and the details card both show them. */
+export function loadAlbums(artist: string): Promise<Album[]> {
+  const have = albums.get(artist);
+  if (have) return have;
+  const asked = call<Album[]>("load_albums", { artist });
+  albums.set(artist, asked);
+  asked.catch(() => albums.delete(artist));
+  return asked;
+}
+
 /** How loud the computer is, about 45 times a second, until the returned function is called. Without the desktop app, or off Windows, nothing arrives. */
 export function hear(onLevels: (levels: number[]) => void): () => void {
   if (!IN_TAURI) return () => {};

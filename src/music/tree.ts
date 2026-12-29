@@ -220,6 +220,14 @@ export function buildTree(
     const only = n.children.length === 1 ? nodes.get(n.children[0])! : null;
     if (only?.kind === "artist" && !artists.some((a) => artistId(a) !== only.id && nodes.get(artistId(a))!.also.includes(n.id))) n.solo = only.solo = true;
   }
+  // a genre that only forgotten artists hold up fades with them
+  const fade = (id: string): boolean => {
+    const n = nodes.get(id)!;
+    const all = n.kind === "artist" ? !!n.artist!.faded : n.children.map(fade).every(Boolean);
+    if (all) n.faded = true;
+    return all;
+  };
+  nodes.get(ROOT)!.children.forEach(fade);
   return { root: ROOT, nodes };
 }
 

@@ -4,14 +4,15 @@
 // ║  2026                                ║
 // ╚══════════════════════════════════════╝
 
-/** The growth film: the tree of a year, then of six months, then of now. */
+/** The growth films: a year, six months and now; or the saved library, year by year. */
 
 import * as React from "react";
 import { AnimatePresence, m } from "motion/react";
 import { Button, cn, GlassPanel, Spinner, toast, useReducedMotion } from "@nexis/design";
-import { loadLibrary, moreGenres } from "./backend";
+import { loadLibrary, loadShelf, moreGenres } from "./backend";
 import { BOUNCE } from "./bounce";
 import { type Frame, growthFilm } from "./music/seasons";
+import { yearsFilm } from "./music/shelf";
 import type { Artist, Genres, TimeRange } from "./music/types";
 
 const SEASONS: { range: TimeRange; label: string }[] = [
@@ -22,10 +23,10 @@ const SEASONS: { range: TimeRange; label: string }[] = [
 /** The film starts after this many milliseconds, whatever genres are still missing by then. */
 const PATIENCE = 20_000;
 
-async function gather(wanted: () => boolean): Promise<Artist[][]> {
+async function gather(sources: (TimeRange | "saved")[], wanted: () => boolean): Promise<Artist[][]> {
   const end = Date.now() + PATIENCE;
   const out: Artist[][] = [];
-  for (const { range } of SEASONS) {
+  for (const range of sources) {
     const library = await loadLibrary(range);
     const found: Record<string, Genres> = {};
     let waiting = library.waiting;
@@ -43,28 +44,37 @@ async function gather(wanted: () => boolean): Promise<Artist[][]> {
   return out;
 }
 
-export type Film = { loading: boolean; frame: Frame | null; ended: boolean; start: () => void; stop: () => void };
+type Kind = "seasons" | "years";
+type Reel = { frames: Frame[]; labels: string[] };
+async function shoot(kind: Kind, wanted: () => boolean): Promise<Reel> {
+  if (kind === "seasons") return { frames: growthFilm(await gather(SEASONS.map((s) => s.range), wanted)), labels: SEASONS.map((s) => s.label) };
+  const [shelf, [artists]] = await Promise.all([loadShelf(), gather(["saved"], wanted)]);
+  return yearsFilm(artists, shelf);
+}
+
+export type Film = { kind: Kind; labels: string[]; loading: boolean; frame: Frame | null; ended: boolean; start: (kind: Kind) => void; stop: () => void };
 
 export function useFilm(): Film {
   const reduced = useReducedMotion() ?? false;
-  const [film, setFilm] = React.useState<{ frames: Frame[]; at: number } | "loading" | null>(null);
+  const [film, setFilm] = React.useState<(Reel & { at: number }) | "loading" | null>(null);
+  const [kind, setKind] = React.useState<Kind>("seasons");
   const take = React.useRef(0);
-  const start = () => {
+  const start = (kind: Kind) => {
+    setKind(kind);
     const mine = ++take.current;
     setFilm("loading");
-    gather(() => take.current === mine).then(
-      (seasons) => {
+    shoot(kind, () => take.current === mine).then(
+      ({ frames, labels }) => {
         if (take.current !== mine) return;
-        let frames = growthFilm(seasons);
         // without motion: one still picture per season
-        if (reduced) frames = frames.filter((f, i) => frames[i + 1]?.season !== f.season).map((f) => ({ ...f, hold: 4500 }));
-        if (!frames.length) toast("There is no listening to show yet");
-        setFilm(frames.length ? { frames, at: 0 } : null);
+        if (reduced) frames = frames.filter((f, i) => frames[i + 1]?.season !== f.season).map((f) => ({ ...f, hold: kind === "years" ? 2500 : 4500 }));
+        if (!frames.length) toast(kind === "years" ? "You have no saved songs to grow a tree from" : "There is no listening to show yet");
+        setFilm(frames.length ? { frames, labels, at: 0 } : null);
       },
       (e: Error) => {
         if (take.current !== mine) return;
         setFilm(null);
-        toast.error("Could not load your seasons", { description: e.message });
+        toast.error(kind === "years" ? "Could not load your saved songs" : "Could not load your seasons", { description: e.message });
       },
     );
   };
@@ -90,26 +100,39 @@ export function useFilm(): Film {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [on]);
-  return { loading: film === "loading", frame: playing ? playing.frames[playing.at] : null, ended, start, stop };
+  return { kind, labels: playing?.labels ?? (kind === "seasons" ? SEASONS.map((s) => s.label) : []), loading: film === "loading", frame: playing ? playing.frames[playing.at] : null, ended, start, stop };
 }
+
+/** The year, big, rolling over like a counter. */
+const Year = ({ label }: { label: string }) => (
+  <div className="relative h-8 overflow-hidden text-2xl font-semibold tabular-nums">
+    <AnimatePresence mode="popLayout" initial={false}>
+      <m.span key={label} className="block" initial={{ y: 26 }} animate={{ y: 0 }} exit={{ y: -30, opacity: 0, transition: { duration: 0.12 } }} transition={BOUNCE}>
+        {label}
+      </m.span>
+    </AnimatePresence>
+  </div>
+);
 
 /** Takes the toolbar's place while the film runs. */
 export function FilmBar({ film }: { film: Film }) {
   const { frame } = film;
   const names = frame ? frame.artists.filter((a) => frame.fresh.includes(a.id)).map((a) => a.name) : [];
   const more = names.length > 3 ? ` and ${names.length - 3} more` : "";
-  const text = film.loading ? "Gathering your seasons" : names.length ? `New: ${names.slice(0, 3).join(", ")}${more}` : frame?.season === 0 ? "Where the year began" : film.ended ? "And this is you now" : "Letting go of what you left behind";
+  const years = film.kind === "years";
+  const text = film.loading ? (years ? "Reading your saved songs" : "Gathering your seasons") : names.length ? `New: ${names.slice(0, 3).join(", ")}${more}` : frame?.season === 0 ? (years ? "Where your library began" : "Where the year began") : film.ended ? "And this is you now" : "Letting go of what you left behind";
   return (
     <GlassPanel className="flex w-96 max-w-full flex-col gap-row rounded-3xl p-3.5">
-      <ol aria-label="Seasons" className="flex gap-inline">
-        {SEASONS.map((s, i) => {
+      {years && frame && <Year label={film.labels[frame.season]} />}
+      <ol aria-label={years ? "Years" : "Seasons"} className={cn("flex", film.labels.length > 6 ? "gap-0.5" : "gap-inline")}>
+        {film.labels.map((label, i) => {
           const now = frame?.season === i;
           return (
-            <li key={s.range} aria-current={now || undefined} className="flex flex-1 flex-col gap-1.5">
+            <li key={label} aria-label={label} aria-current={now || undefined} className="flex flex-1 flex-col gap-1.5">
               <span className="h-1.5 overflow-hidden rounded-full bg-foreground/12">
                 <m.span className="block h-full origin-left rounded-full bg-foreground" initial={false} animate={{ scaleX: frame && frame.season >= i ? 1 : 0 }} transition={BOUNCE} />
               </span>
-              <span className={cn("text-caption", now ? "font-semibold" : "text-muted-foreground")}>{s.label}</span>
+              {!years && <span className={cn("text-caption", now ? "font-semibold" : "text-muted-foreground")}>{label}</span>}
             </li>
           );
         })}
@@ -124,7 +147,7 @@ export function FilmBar({ film }: { film: Film }) {
           </AnimatePresence>
         </div>
         {film.ended && (
-          <Button size="sm" variant="secondary" onClick={film.start}>
+          <Button size="sm" variant="secondary" onClick={() => film.start(film.kind)}>
             Play again
           </Button>
         )}

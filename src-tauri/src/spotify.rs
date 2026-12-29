@@ -1,0 +1,605 @@
+// ╔══════════════════════════════════════╗
+// ║  Ryan Wetzstein                      ║
+// ║  Canopy                              ║
+// ║  2026                                ║
+// ╚══════════════════════════════════════╝
+
+//! Everything Spotify: sign-in (PKCE), tokens, top artists. No Tauri types, so
+//! `cargo test` runs it all against a fake server.
+//!
+//! What is kept where: the refresh token, client ID and display name in the OS
+//! keychain; the artist lists in memory only. Disconnect wipes both.
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use crate::genres::GenreBook;
+
+const SCOPE: &str = "user-top-read";
+const SIGN_IN_LIMIT: Duration = Duration::from_secs(5 * 60);
+const LIBRARY_LIFE: Duration = Duration::from_secs(60 * 60);
+const PAGE: usize = 50;
+const MOST_ARTISTS: usize = 100;
+
+/// Where the services live. Tests point these at a fake server.
+pub struct Hosts {
+    pub accounts: String,
+    pub api: String,
+    pub wikidata: String,
+    pub musicbrainz: String,
+    /// MusicBrainz allows one request a second.
+    pub musicbrainz_pace: Duration,
+}
+
+impl Default for Hosts {
+    fn default() -> Self {
+        Self {
+            accounts: "https://accounts.spotify.com".into(),
+            api: "https://api.spotify.com/v1".into(),
+            wikidata: "https://query.wikidata.org/sparql".into(),
+            musicbrainz: "https://musicbrainz.org/ws/2".into(),
+            musicbrainz_pace: Duration::from_millis(1100),
+        }
+    }
+}
+
+/// The one secret store. The app uses the OS keychain, tests use memory.
+pub trait Vault: Send + Sync {
+    fn load(&self) -> Result<Option<Vec<u8>>, String>;
+    fn save(&self, secret: &[u8]) -> Result<(), String>;
+    fn clear(&self) -> Result<(), String>;
+}
+
+pub struct Keychain;
+
+impl Keychain {
+    fn entry() -> Result<keyring::Entry, String> {
+        keyring::Entry::new("app.nexis.canopy", "spotify").map_err(Self::explain)
+    }
+    fn explain(e: keyring::Error) -> String {
+        format!("Your system's keychain did not answer: {e}")
+    }
+}
+
+// Bytes, not text: Windows stores text as UTF-16, which halves its size limit.
+impl Vault for Keychain {
+    fn load(&self) -> Result<Option<Vec<u8>>, String> {
+        match Self::entry()?.get_secret() {
+            Ok(secret) => Ok(Some(secret)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(Self::explain(e)),
+        }
+    }
+    fn save(&self, secret: &[u8]) -> Result<(), String> {
+        Self::entry()?.set_secret(secret).map_err(Self::explain)
+    }
+    fn clear(&self) -> Result<(), String> {
+        match Self::entry()?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(Self::explain(e)),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct Account {
+    client_id: String,
+    name: Option<String>,
+    /// Absent once Spotify has ended the sign-in (it does after 180 days).
+    refresh_token: Option<String>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Connection {
+    None,
+    Connected {
+        name: Option<String>,
+    },
+    /// Signed out by Spotify. The client ID is kept so signing in again is one click.
+    #[serde(rename_all = "camelCase")]
+    Expired {
+        client_id: String,
+    },
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Artist {
+    pub id: String,
+    pub name: String,
+    pub genres: Vec<String>,
+    pub url: String,
+}
+
+#[derive(Serialize, Debug)]
+pub struct Library {
+    pub source: &'static str,
+    /// Most listened first.
+    pub artists: Vec<Artist>,
+    /// Artists whose genres have not been looked up everywhere yet.
+    pub waiting: usize,
+}
+
+#[derive(Serialize, Debug)]
+pub struct GenreStep {
+    pub genres: HashMap<String, Vec<String>>,
+    pub waiting: usize,
+}
+
+#[derive(Debug)]
+enum Fail {
+    Expired,
+    Refused,
+    Say(String),
+}
+
+impl From<Fail> for String {
+    fn from(f: Fail) -> String {
+        match f {
+            Fail::Expired => "Spotify has signed Canopy out. Connect again in Settings.".into(),
+            Fail::Refused => "Spotify refused this account. The app's owner needs Premium, and your account must be listed under User Management in the Spotify dashboard.".into(),
+            Fail::Say(s) => s,
+        }
+    }
+}
+
+impl From<String> for Fail {
+    fn from(s: String) -> Fail {
+        Fail::Say(s)
+    }
+}
+
+type Names = Vec<(String, String)>;
+
+#[derive(Default)]
+struct Session {
+    /// Goes up on connect and disconnect, so work begun under the old account
+    /// cannot write its results back.
+    account: u64,
+    access: Option<(String, Instant)>,
+    artists: HashMap<String, (Instant, Names)>,
+    /// Out of quota: do not ask Spotify again before this.
+    blocked_until: Option<Instant>,
+}
+
+pub struct Spotify {
+    http: ureq::Agent,
+    hosts: Hosts,
+    vault: Box<dyn Vault>,
+    session: Mutex<Session>,
+    /// One refresh at a time: a refresh token works once.
+    refreshing: Mutex<()>,
+    /// The sign-in in progress. A newer one, or Cancel, replaces it.
+    attempt: AtomicU64,
+    genres: GenreBook,
+}
+
+/// A panic elsewhere must not turn every later call into a second panic.
+pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Spotify {
+    pub fn new(hosts: Hosts, vault: Box<dyn Vault>, genre_file: Option<PathBuf>) -> Self {
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(30)))
+            .http_status_as_error(false)
+            .user_agent(concat!("Canopy/", env!("CARGO_PKG_VERSION")))
+            .build();
+        Self {
+            http: config.into(),
+            hosts,
+            vault,
+            session: Mutex::default(),
+            refreshing: Mutex::default(),
+            attempt: AtomicU64::new(0),
+            genres: GenreBook::open(genre_file),
+        }
+    }
+
+    fn account(&self) -> Result<Option<Account>, String> {
+        // An entry this version cannot read counts as not connected.
+        Ok(self.vault.load()?.and_then(|b| serde_json::from_slice(&b).ok()))
+    }
+
+    fn store(&self, account: &Account) -> Result<(), String> {
+        self.vault.save(&serde_json::to_vec(account).map_err(|e| e.to_string())?)
+    }
+
+    pub fn connection(&self) -> Result<Connection, String> {
+        Ok(match self.account()? {
+            None => Connection::None,
+            Some(Account { refresh_token: None, client_id, .. }) => Connection::Expired { client_id },
+            Some(Account { name, .. }) => Connection::Connected { name },
+        })
+    }
+
+    /// Open Spotify's sign-in page with `open` and wait for the answer.
+    pub fn connect(&self, client_id: &str, open: impl FnOnce(&str) -> Result<(), String>) -> Result<Connection, String> {
+        let client_id = client_id.trim();
+        if client_id.len() != 32 || !client_id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Err("That does not look like a client ID. It is 32 letters and numbers, on your app's page in the Spotify dashboard.".into());
+        }
+        let attempt = self.attempt.fetch_add(1, Ordering::SeqCst) + 1;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| format!("Could not wait for Spotify's answer: {e}"))?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        let redirect = format!("http://127.0.0.1:{port}/callback");
+        let (verifier, state) = (random_text()?, random_text()?);
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(&verifier));
+        let page = url::Url::parse_with_params(
+            &format!("{}/authorize", self.hosts.accounts),
+            [
+                ("client_id", client_id),
+                ("response_type", "code"),
+                ("redirect_uri", &redirect),
+                ("state", &state),
+                ("scope", SCOPE),
+                ("code_challenge_method", "S256"),
+                ("code_challenge", &challenge),
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        open(page.as_str())?;
+
+        let code = self.wait_for_code(&listener, &state, attempt)?;
+        drop(listener);
+        let tokens = self.tokens(&[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("redirect_uri", &redirect),
+            ("client_id", client_id),
+            ("code_verifier", &verifier),
+        ])?;
+        let Some(refresh_token) = tokens.refresh_token else {
+            return Err("Spotify's answer had no sign-in to keep. Try again.".into());
+        };
+        // Also the test that this account may use the app at all. The name is
+        // only a nicety, so any other failure is ignored.
+        let name = match self.get(&format!("{}/me", self.hosts.api), &tokens.access_token) {
+            Ok(me) => me["display_name"].as_str().map(str::to_owned),
+            Err(Fail::Refused) => return Err(Fail::Refused.into()),
+            Err(_) => None,
+        };
+
+        let mut session = lock(&self.session);
+        if self.attempt.load(Ordering::SeqCst) != attempt {
+            return Err(CANCELLED.into());
+        }
+        self.store(&Account { client_id: client_id.into(), name: name.clone(), refresh_token: Some(refresh_token) })?;
+        *session = Session { account: session.account + 1, access: Some((tokens.access_token, tokens.until)), ..Session::default() };
+        Ok(Connection::Connected { name })
+    }
+
+    pub fn cancel_connect(&self) {
+        self.attempt.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Forget the account and everything that came from it.
+    pub fn disconnect(&self) -> Result<(), String> {
+        self.cancel_connect();
+        let mut session = lock(&self.session);
+        *session = Session { account: session.account + 1, ..Session::default() };
+        self.genres.forget();
+        self.vault.clear()
+    }
+
+    /// The most played artists, with every genre Wikidata has for them.
+    pub fn library(&self, range: &str) -> Result<Library, String> {
+        let (account, names) = self.top_artists(range)?;
+        // Without Wikidata the tree still shows; `more_genres` tries again.
+        let _ = self.genres.ask_wikidata(&self.http, &self.hosts, &ids(&names), &|| self.still(account));
+        let artists: Vec<Artist> = names
+            .iter()
+            .map(|(id, name)| Artist {
+                id: id.clone(),
+                name: name.clone(),
+                genres: self.genres.of(id),
+                url: format!("https://open.spotify.com/artist/{id}"),
+            })
+            .collect();
+        Ok(Library { source: "spotify", artists, waiting: self.genres.waiting(&ids(&names)) })
+    }
+
+    /// Look up a little more. The window calls this until `waiting` is 0, so
+    /// closing the tree or changing the range stops the work by itself.
+    pub fn more_genres(&self, range: &str) -> Result<GenreStep, String> {
+        let (account, names) = self.top_artists(range)?;
+        let all = ids(&names);
+        let found = self.genres.step(&self.http, &self.hosts, &all, &|| self.still(account))?;
+        Ok(GenreStep { genres: found, waiting: self.genres.waiting(&all) })
+    }
+
+    fn still(&self, account: u64) -> bool {
+        lock(&self.session).account == account
+    }
+
+    fn top_artists(&self, range: &str) -> Result<(u64, Names), String> {
+        if !["short_term", "medium_term", "long_term"].contains(&range) {
+            return Err(format!("Unknown time range: {range}"));
+        }
+        let account = {
+            let session = lock(&self.session);
+            if let Some((at, names)) = session.artists.get(range) {
+                if at.elapsed() < LIBRARY_LIFE {
+                    return Ok((session.account, names.clone()));
+                }
+            }
+            session.account
+        };
+        let mut names = Names::new();
+        while names.len() < MOST_ARTISTS {
+            let url = format!("{}/me/top/artists?time_range={range}&limit={PAGE}&offset={}", self.hosts.api, names.len());
+            let page = self.get_signed_in(&url)?;
+            let items = page["items"].as_array().cloned().unwrap_or_default();
+            for a in &items {
+                if let (Some(id), Some(name)) = (a["id"].as_str(), a["name"].as_str()) {
+                    if !names.iter().any(|(have, _)| have == id) {
+                        names.push((id.into(), name.into()));
+                    }
+                }
+            }
+            if items.len() < PAGE || names.len() % PAGE != 0 {
+                break;
+            }
+        }
+        let mut session = lock(&self.session);
+        if session.account != account {
+            return Err("The Spotify connection changed. Try again.".into());
+        }
+        session.artists.insert(range.into(), (Instant::now(), names.clone()));
+        Ok((account, names))
+    }
+
+    /// GET with the current token; on a 401, refresh once and try once more.
+    fn get_signed_in(&self, url: &str) -> Result<Value, Fail> {
+        if let Some(until) = lock(&self.session).blocked_until {
+            if let Some(left) = until.checked_duration_since(Instant::now()) {
+                return Err(out_of_quota(left));
+            }
+        }
+        let first = self.access_token(None)?;
+        match self.get(url, &first) {
+            Err(Fail::Expired) => {}
+            other => return other,
+        }
+        let second = self.access_token(Some(&first))?;
+        let answer = self.get(url, &second);
+        if matches!(answer, Err(Fail::Expired)) {
+            self.sign_out_by_spotify(&second)?;
+        }
+        answer
+    }
+
+    /// A token that works. `stale` is one that Spotify just turned down.
+    fn access_token(&self, stale: Option<&str>) -> Result<String, Fail> {
+        let _one = lock(&self.refreshing);
+        let account = {
+            let session = lock(&self.session);
+            if let Some((token, until)) = &session.access {
+                if stale != Some(token) && *until > Instant::now() {
+                    return Ok(token.clone());
+                }
+            }
+            session.account
+        };
+        let Some(mut saved) = self.account()? else {
+            return Err(Fail::Say("Spotify is not connected.".into()));
+        };
+        let Some(refresh) = saved.refresh_token.clone() else {
+            return Err(Fail::Expired);
+        };
+        let answer = self.tokens(&[("grant_type", "refresh_token"), ("refresh_token", &refresh), ("client_id", &saved.client_id)]);
+
+        let mut session = lock(&self.session);
+        if session.account != account {
+            return Err(Fail::Say("The Spotify connection changed. Try again.".into()));
+        }
+        match answer {
+            Ok(tokens) => {
+                // The old refresh token stops working as soon as a new one arrives.
+                if tokens.refresh_token.is_some() {
+                    saved.refresh_token = tokens.refresh_token;
+                    self.store(&saved)?;
+                }
+                session.access = Some((tokens.access_token.clone(), tokens.until));
+                Ok(tokens.access_token)
+            }
+            Err(Fail::Expired) => {
+                saved.refresh_token = None;
+                self.store(&saved)?;
+                session.access = None;
+                Err(Fail::Expired)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn sign_out_by_spotify(&self, token: &str) -> Result<(), Fail> {
+        let mut session = lock(&self.session);
+        // Only if nobody has connected or refreshed in the meantime.
+        if session.access.as_ref().is_some_and(|(t, _)| t == token) {
+            session.access = None;
+            if let Some(mut saved) = self.account()? {
+                saved.refresh_token = None;
+                self.store(&saved)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn tokens(&self, form: &[(&str, &str)]) -> Result<Tokens, Fail> {
+        let asked = Instant::now();
+        let mut res = self
+            .http
+            .post(format!("{}/api/token", self.hosts.accounts))
+            .send_form(form.iter().copied())
+            .map_err(|_| offline())?;
+        let status = res.status().as_u16();
+        let body: Value = res.body_mut().read_json().unwrap_or(Value::Null);
+        if status == 200 {
+            if let Some(access) = body["access_token"].as_str() {
+                let life = body["expires_in"].as_u64().unwrap_or(3600).saturating_sub(60);
+                return Ok(Tokens {
+                    access_token: access.into(),
+                    refresh_token: body["refresh_token"].as_str().map(str::to_owned),
+                    until: asked + Duration::from_secs(life),
+                });
+            }
+        }
+        Err(match body["error"].as_str() {
+            Some("invalid_grant") => Fail::Expired,
+            Some("invalid_client") => Fail::Say("Spotify does not know this client ID. Check it in the Spotify dashboard.".into()),
+            _ => Fail::Say(format!("Spotify's sign-in is not answering properly ({status}). Try again later.")),
+        })
+    }
+
+    fn get(&self, url: &str, token: &str) -> Result<Value, Fail> {
+        for tries_left in (0..3).rev() {
+            let mut res = self.http.get(url).header("Authorization", format!("Bearer {token}")).call().map_err(|_| offline())?;
+            let wait = res.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
+            let status = res.status().as_u16();
+            let body: Value = res.body_mut().read_json().unwrap_or(Value::Null);
+            match status {
+                200 if !body.is_null() => return Ok(body),
+                401 => return Err(Fail::Expired),
+                403 => return Err(Fail::Refused),
+                429 if body["error"]["reason"] == "QUOTA_EXCEEDED" => {
+                    let left = Duration::from_secs(wait.unwrap_or(3600).min(7 * 24 * 3600));
+                    lock(&self.session).blocked_until = Some(Instant::now() + left);
+                    return Err(out_of_quota(left));
+                }
+                429 => {
+                    let wait = Duration::from_secs(wait.unwrap_or(1).max(1));
+                    if tries_left == 0 || wait > Duration::from_secs(10) {
+                        return Err(Fail::Say(format!("Spotify asked Canopy to slow down. Try again in {}.", in_words(wait))));
+                    }
+                    sleep(wait);
+                }
+                _ => return Err(Fail::Say(format!("Spotify is not answering properly ({status}). Try again later."))),
+            }
+        }
+        unreachable!("the last try always returns")
+    }
+
+    fn wait_for_code(&self, listener: &TcpListener, state: &str, attempt: u64) -> Result<String, String> {
+        listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+        let end = Instant::now() + SIGN_IN_LIMIT;
+        loop {
+            if self.attempt.load(Ordering::SeqCst) != attempt {
+                return Err(CANCELLED.into());
+            }
+            if Instant::now() > end {
+                return Err("Spotify did not answer within five minutes. Try again.".into());
+            }
+            match listener.accept() {
+                // Browsers also open spare connections and ask for icons: only
+                // a callback carrying our own state counts.
+                Ok((stream, _)) => {
+                    if let Some(answer) = answer_browser(stream, state) {
+                        return answer;
+                    }
+                }
+                Err(_) => sleep(Duration::from_millis(50)),
+            }
+        }
+    }
+}
+
+const CANCELLED: &str = "Sign-in cancelled.";
+
+struct Tokens {
+    access_token: String,
+    refresh_token: Option<String>,
+    until: Instant,
+}
+
+fn ids(names: &Names) -> Vec<String> {
+    names.iter().map(|(id, _)| id.clone()).collect()
+}
+
+fn offline() -> Fail {
+    Fail::Say("Can't reach Spotify. Check your connection and try again.".into())
+}
+
+fn out_of_quota(left: Duration) -> Fail {
+    Fail::Say(format!("Your Spotify app has used up its requests for now. Try again in {}.", in_words(left)))
+}
+
+fn in_words(d: Duration) -> String {
+    let plural = |n: u64, unit: &str| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
+    match d.as_secs() {
+        s if s <= 90 => plural(s.max(1), "second"),
+        s if s <= 90 * 60 => plural(s.div_ceil(60), "minute"),
+        s if s <= 48 * 3600 => plural(s.div_ceil(3600), "hour"),
+        s => plural(s.div_ceil(24 * 3600), "day"),
+    }
+}
+
+/// 43 characters of base64url: 256 random bits, and a valid PKCE verifier.
+fn random_text() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| format!("No random numbers from the system: {e}"))?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
+
+/// Reply to one browser request. `Some` when it settles the sign-in.
+fn answer_browser(mut stream: TcpStream, state: &str) -> Option<Result<String, String>> {
+    stream.set_nonblocking(false).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    stream.set_write_timeout(Some(Duration::from_secs(2))).ok()?;
+    let mut head = Vec::new();
+    let mut chunk = [0u8; 2048];
+    while !head.windows(4).any(|w| w == b"\r\n\r\n") && head.len() < 16 * 1024 {
+        match stream.read(&mut chunk) {
+            Ok(n) if n > 0 => head.extend_from_slice(&chunk[..n]),
+            _ => break,
+        }
+    }
+    let head = String::from_utf8_lossy(&head);
+    let path = head.strip_prefix("GET ")?.split(' ').next()?;
+    let outcome = read_callback(path, state);
+    let (status, title, text) = match &outcome {
+        None => ("404 Not Found", "Nothing here", "This page is only for signing in to Canopy."),
+        Some(Ok(_)) => ("200 OK", "You can go back to Canopy", "Spotify has answered. You can close this tab."),
+        Some(Err(_)) => ("200 OK", "Canopy is not connected", "Go back to Canopy to try again. You can close this tab."),
+    };
+    let page = format!(
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>{title}</title><style>:root{{color-scheme:light dark}}body{{font:16px/1.5 system-ui,sans-serif;display:grid;place-content:center;min-height:90vh;text-align:center}}h1{{font-size:20px}}</style><h1>{title}</h1><p>{text}</p></html>"
+    );
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n{page}",
+        page.len()
+    );
+    outcome
+}
+
+fn read_callback(path: &str, state: &str) -> Option<Result<String, String>> {
+    let url = url::Url::parse(&format!("http://127.0.0.1{path}")).ok()?;
+    let field = |name: &str| url.query_pairs().find(|(k, _)| k == name).map(|(_, v)| v.into_owned());
+    if url.path() != "/callback" || field("state").as_deref() != Some(state) {
+        return None;
+    }
+    if let Some(code) = field("code") {
+        return Some(Ok(code));
+    }
+    Some(Err(match field("error").as_deref() {
+        Some("access_denied") => "Sign-in was declined on Spotify's page.".into(),
+        other => format!("Spotify could not sign you in ({}).", other.unwrap_or("no reason given")),
+    }))
+}
+
+#[cfg(test)]
+#[path = "spotify_test.rs"]
+mod tests;

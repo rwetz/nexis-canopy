@@ -1,0 +1,84 @@
+<p align="center">
+  <img src="assets/banner.svg" alt="Canopy logo" width="500">
+</p>
+
+<h1 align="center">Canopy</h1>
+
+<p align="center">Your most-played music as a tree of genres you can fly through. Part of the <a href="https://github.com/rwetz/nexis-design">Nexis</a> family.</p>
+
+<p align="center">
+  <img src="docs/main.png" alt="A tree of genres on a starry sky: a heptagram in the middle, and Rock, Electronic, Hip-hop and others branching out, each with its own bright colour and shape">
+</p>
+
+**Status:** early. It opens on a sample library, and connecting Spotify is
+built but new. See [the scope](docs/SCOPE.md).
+
+## Features
+
+- A radial genre tree: broad genres around you, smaller ones branching off, artists at the ends
+- Zoom in to reveal smaller genres, then artists; double-click to fly to a branch
+- Drag any branch and it trails its artists, then springs home
+- Every family has its own colour and shape, and the stars are small heptagrams when you zoom all the way in
+- Compare the last 4 weeks, 6 months and year: the tree glides from one to the next
+- Find any genre or artist from the command palette
+
+## Install
+
+### Download
+
+Not released yet.
+
+### From source
+
+```bash
+pnpm install
+pnpm tauri dev
+```
+
+## Connect Spotify
+
+You need Spotify Premium, and one free app of your own in Spotify's dashboard.
+
+1. In the [Spotify dashboard](https://developer.spotify.com/dashboard), create an app. Pick Web API if it asks.
+2. Add `http://127.0.0.1:8000/callback` under Redirect URIs.
+3. In Canopy, choose Connect Spotify and paste the app's client ID (not the secret).
+
+To let a friend use your app entry (up to five people), add them under User
+Management there. Your sign-in stays in your system's keychain. Genres come from
+Wikidata and MusicBrainz, which only see artist IDs. Disconnect deletes everything.
+
+## Development
+
+| Command | |
+|---|---|
+| `pnpm dev` | The UI in a browser at http://localhost:1732 (Tauri APIs off) |
+| `pnpm tauri dev` | The desktop app |
+| `pnpm test` | Tests for the tree and layout |
+| `cargo test` in `src-tauri` | Sign-in and genre lookup against a fake Spotify |
+| `pnpm taxonomy` | Rebuild the genre hierarchy from Wikidata |
+| `pnpm build` | Typecheck and bundle |
+| `pnpm icons` | Regenerate the app icons from `src-tauri/icons/icon.png` |
+
+## Keys
+
+| Keys | |
+|---|---|
+| <kbd>←</kbd> <kbd>↑</kbd> <kbd>→</kbd> <kbd>↓</kbd> | Move around the tree |
+| <kbd>+</kbd> <kbd>-</kbd> | Zoom |
+| <kbd>0</kbd> | Show the whole tree |
+| <kbd>Esc</kbd> | Clear the selection |
+| <kbd>Ctrl</kbd>+<kbd>,</kbd> | Settings |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> | Command palette |
+
+## License
+
+Not chosen yet. Genre data in `src/data/taxonomy.json` is from [Wikidata](https://www.wikidata.org) (CC0).
+
+---
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/heptagram-white.svg">
+    <img src="docs/brand/heptagram-black.svg" alt="heptagram" width="48">
+  </picture>
+</p>

@@ -44,7 +44,9 @@ and backend APIs only behind `IN_TAURI` (use `src/backend.ts`).
 - `src/songs.ts`, `src/keep.ts`, `src/picture.ts`: play a branch; save and follow; a cover.
   Anything that changes Spotify runs only from a button that says so.
 - `src/music/covers.ts`: albums around an artist. Never crop or draw on a cover.
+- `src/music/pictures.ts`: artist photos up close, whole like the covers.
 - `src/music/guess.ts`: a genre for artists nobody tagged, from the company they keep.
+- `src/music/notes.ts`, `src/data/notes.json`: what the listener said about artists nobody tagged.
 - `src/bounce.tsx` and the end of `src/styles.css`: the one springy feel. Use `Pop`
   for anything that opens over the canvas.
 - `src/Panels.tsx`: details card, finds, world picker.

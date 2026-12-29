@@ -17,6 +17,7 @@ import type { Body, Motion } from "./motion";
 import { LEAF_LIFE, WAVE_LIFE } from "./motion";
 import { css, heptagram, light, mix, outline, toRgb } from "./shapes";
 import { CLEARING, type Covers } from "./covers";
+import type { Pictures } from "./pictures";
 import { orbitOf } from "./layout";
 import { flow } from "./trunks";
 import { type Ground, paintWorld, type WorldId } from "../worlds/worlds";
@@ -92,6 +93,8 @@ export function makePalette(families: readonly Family[], theme: Theme): Palette 
 /** Labels appear once their node is big enough on screen, so zooming in reveals the next level. */
 const LABEL_FROM = { you: 0, family: 0, genre: 9, artist: 13, show: 13 };
 const LABEL_SIZE = { you: 14, family: 16, genre: 12.5, artist: 11.5, show: 11.5 };
+/** An artist this big on screen, in pixels, shows their picture instead of initials. */
+const PORTRAIT_FROM = 15;
 const TAU = Math.PI * 2;
 
 export type Scene = {
@@ -106,9 +109,10 @@ export type Scene = {
   /** How loud the computer is, in bands from low to high, 0 to 1. Empty when Canopy does not listen. */
   beat: readonly number[];
   covers?: Covers;
+  pictures?: Pictures;
 };
 
-export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, { tree, motion, rings, focus, palette: p, live, leaving, beat, covers }: Scene) {
+export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, { tree, motion, rings, focus, palette: p, live, leaving, beat, covers, pictures }: Scene) {
   const { camera, width, height, fontFamily } = frame;
   const { bodies, clock } = motion;
   const k = camera.k;
@@ -335,7 +339,19 @@ export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, { tree, 
         stamp(shape, b, r * 0.36, angle * 2.4, on ? c.soft : c.dim);
       } else if (kind === "genre") stamp(shape, b, r * 0.46, -angle * 1.5, on ? c.ink : p.background);
       if (kind === "artist" && live.fresh?.has(n.artist!.id)) sprout(ctx, b, r, clock + n.share * 300, c.soft, p.background);
-      if ((kind === "artist" || kind === "show") && on && r * k > 13) {
+      const portrait = n.artist && on && r * k > PORTRAIT_FROM ? pictures?.of(n.artist, r * 1.4 * k * devicePixelRatio, frame.reducedMotion) : null;
+      if (portrait) {
+        // whole and upright with nothing on it; the genre's shape turns behind it as a frame
+        const { image, ratio, size } = portrait;
+        const side = r * 1.4 * size;
+        const [w, h] = [side * Math.min(1, ratio), side / Math.max(1, ratio)];
+        ctx.save();
+        ctx.beginPath();
+        ctx.roundRect(b.x - w / 2, b.y - h / 2, w, h, 4 / k);
+        ctx.clip();
+        ctx.drawImage(image, b.x - w / 2, b.y - h / 2, w, h);
+        ctx.restore();
+      } else if ((kind === "artist" || kind === "show") && on && r * k > 13) {
         ctx.fillStyle = c.ink;
         ctx.font = `700 ${r * 0.62}px ${fontFamily}`;
         ctx.textAlign = "center";

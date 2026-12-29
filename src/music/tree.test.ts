@@ -112,6 +112,16 @@ describe("placing", () => {
     expect(parentLabel(build(...rappers, singer), "artist:A")).toBe("Contemporary R&B");
   });
 
+  it("keeps an archive and a soundalike with the artist they follow, wherever that one goes", () => {
+    const notes = [{ name: "Alike", like: "Lead", genre: "jazz" }, { name: "Told", genre: "shoegaze" }];
+    const all = [artist("Lead Archive"), artist("Alike"), artist("Lead", "jazz rap", "hip-hop"), artist("Told")];
+    const t = buildTree(all, taxonomy, families, { notes });
+    expect(["Lead", "Lead Archive", "Alike", "Told"].map((n) => parentLabel(t, `artist:${n}`))).toEqual(["Jazz Rap", "Jazz Rap", "Jazz Rap", "Shoegaze"]);
+    const moved = buildTree(all, taxonomy, families, { notes, placings: { Lead: "shoegaze" }, before: t });
+    expect(parentLabel(moved, "artist:Lead Archive")).toBe("Shoegaze");
+    expect(parentLabel(buildTree([artist("Alike")], taxonomy, families, { notes }), "artist:Alike")).toBe("Jazz");
+  });
+
   it("guesses an untagged artist from the company they keep, helped by where they are from", () => {
     const drill: Taxonomy = { ...taxonomy, "trap music": ["hip-hop"], drill: ["trap music"], "uk drill": ["drill"] };
     const near = [["trap"], ["trap"], ["trap", "jazz"], ["hip hop"], ["uk drill"]];

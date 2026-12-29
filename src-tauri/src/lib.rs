@@ -70,6 +70,7 @@ pub fn run() {
             commands::load_shelf,
             commands::load_playlists,
             commands::playlist_tracks,
+            commands::load_picture,
             commands::load_albums,
             commands::load_shows,
             commands::is_kept,

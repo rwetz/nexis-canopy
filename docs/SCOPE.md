@@ -97,6 +97,11 @@ instead of hanging on Elsewhere.
 **Elsewhere** is only for artists nobody has written anything about, and whose
 company is unknown too. Of 20 very small artists tried on 2026-12-28, 17 found a genre.
 
+Before Elsewhere come two things no database knows. `src/data/notes.json` holds what
+the listener said about an artist: a genre, or somebody who makes the same music, in
+which case both always hang together. And an archive or vault account ("Veeze Archive")
+goes wherever the artist it is named after goes. A drag still beats all of it.
+
 ## Layers and films
 
 - **Up next**: a numbered path through the next songs in the queue. **Follow along**
@@ -107,6 +112,8 @@ company is unknown too. Of 20 very small artists tried on 2026-12-28, 17 found a
 - **Podcasts**: a small tree of its own next to the big one. Shows have no genres.
 - **Years**: your saved songs, year by year (the latest 3,000).
 - **From a playlist**: one of your own playlists as the tree.
+- **Pictures**: an artist about 15 pixels in radius shows their Spotify picture, whole,
+  with the genre's shape as its frame. Playlist and saved artists are looked up one by one.
 - **Albums**: close to an artist, up to ten covers stand around them, whole, each a
   way back to Spotify.
 
@@ -212,6 +219,7 @@ play counts, and any AI model reading Spotify data (the policy forbids it).
 | `up_next` | | the queue, soonest first |
 | `load_shelf` | | saved songs with their dates, and followed artists |
 | `load_playlists`, `playlist_tracks` | , `id` | your own playlists; the songs of one |
+| `load_picture` | `artist` | the picture of an artist that came without one, or nothing |
 | `load_albums` | `artist` | up to ten albums, or singles if there are none |
 | `load_shows` | | podcasts you follow |
 | `is_kept`, `keep` | `uris`; `uri`, `on` | whether songs are saved and artists followed; change one |

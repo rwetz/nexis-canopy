@@ -76,11 +76,12 @@ import { PlayingCard } from "./Card";
 import { CARD, type Corner, CORNERS, DOCK, type Dock } from "./dock";
 import { PlaylistDialog } from "./Playlist";
 import { FilmBar, useFilm } from "./Seasons";
-import { isRange, loadAlbums, loadGenres, loadLibrary, loadTracks, markWelcomeSeen, openPage, readAmbient, readDock, readPlacings, readWorld, saveAmbient, saveDock, savePlacings, saveWorld, type Source, welcomeSeen } from "./backend";
+import { isRange, loadAlbums, loadGenres, loadLibrary, loadPicture, loadTracks, markWelcomeSeen, openPage, readAmbient, readDock, readPlacings, readWorld, saveAmbient, saveDock, savePlacings, saveWorld, type Source, welcomeSeen } from "./backend";
 import { ConnectDialog, type Spotify, SpotifySettings, useGenreFill, useLive, useProfile, useSpotify } from "./Spotify";
 import { Details, Finds, finds, type Knowledge, schemeOf, WorldPicker } from "./Panels";
 import { type Layer, LAYERS, LayersButton, PlaylistPicker, playlistSource, Strip, useLayers } from "./Layers";
 import { Covers } from "./music/covers";
+import { Pictures } from "./music/pictures";
 import { layout, type Placed, ringsOf } from "./music/layout";
 import { Motion } from "./music/motion";
 import { type Sound, useSound } from "./music/sound";
@@ -173,7 +174,7 @@ export default function App() {
     const library = { ...fill.library, artists: frame ? frame.artists : ghosts.length ? [...fill.library.artists, ...ghosts] : fill.library.artists };
     // whoever has a place keeps it, unless the listener just moved somebody or it is another library
     const before = shown && shown.placings === placings && shown.library.source === library.source ? shown.tree : undefined;
-    const tree = withPodcasts(buildTree(library.artists, know.taxonomy, know.families, { players: know.players, placings, before }), frame ? [] : layers.shows);
+    const tree = withPodcasts(buildTree(library.artists, know.taxonomy, know.families, { players: know.players, placings, notes: know.notes, before }), frame ? [] : layers.shows);
     return { tree, home: layout(tree), library, know, placings };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `shown` is only the starting point, not a reason to build again
   }, [genres.state, fill.library, placings, frame, layers.ghosts, layers.shows]);
@@ -690,7 +691,7 @@ function TreeView({
   covers: withCovers,
 }: {
   view: View;
-  /** Show an artist's albums up close. */
+  /** Show an artist's picture and albums up close. */
   covers: boolean;
   stage: React.RefObject<StageHandle | null>;
   /** Keep turning and twinkling while nobody touches it. */
@@ -712,6 +713,7 @@ function TreeView({
   const reduced = useReducedMotion() ?? false;
   const [motion] = React.useState(() => new Motion());
   const [hoverId, setHoverId] = React.useState<string | null>(null);
+  const [pictures] = React.useState(() => new Pictures(loadPicture, () => stage.current?.redraw()));
   const [covers] = React.useState(() => new Covers(loadAlbums, () => stage.current?.redraw()));
 
   React.useLayoutEffect(() => {
@@ -766,8 +768,8 @@ function TreeView({
         const world = opening.current;
         world.t = reduced ? 1 : Math.min(1, world.t + frame.dt / 0.9);
         const leaving = world.from && world.t < 1 ? { ground: world.from.ground, t: world.t } : null;
-        if (motion.bodies.size === view.tree.nodes.size) paint(ctx, frame, { tree: view.tree, motion, rings, focus, palette, live, leaving, beat: reduced ? [] : sound.at(frame.time), covers: withCovers ? covers : undefined });
-        return moving || showing || !!leaving || alive;
+        if (motion.bodies.size === view.tree.nodes.size) paint(ctx, frame, { tree: view.tree, motion, rings, focus, palette, live, leaving, beat: reduced ? [] : sound.at(frame.time), covers: withCovers ? covers : undefined, pictures: withCovers ? pictures : undefined });
+        return moving || pictures.growing || showing || !!leaving || alive;
       }}
       bounds={() => branchBounds(view, view.tree.root)}
       hitTest={(p, camera) => {

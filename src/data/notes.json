@@ -1,0 +1,14 @@
+[
+  { "name": "406ahmad", "genre": "hip-hop production" },
+  { "name": "76luhstab", "genre": "gangsta rap", "guess": true },
+  { "name": "lulJav", "genre": "gangsta rap", "guess": true },
+  { "name": "lilJav", "genre": "gangsta rap", "guess": true },
+  { "name": "Babystaydown", "like": "PradaBagShawty", "genre": "trap music" },
+  { "name": "Prada Archive", "like": "PradaBagShawty", "genre": "trap music" },
+  { "name": "4g montay", "like": "ionglitch", "genre": "cloud rap" },
+  { "name": "The Paper Chasing Family", "like": "hairoc", "genre": "trap music" },
+  { "name": "ItsManMan", "genre": "flint rap" },
+  { "name": "JaeEl", "genre": "detroit rap" },
+  { "name": "Noid4l", "genre": "dmv trap" },
+  { "name": "Pure Sleeping Vibes", "skip": true }
+]

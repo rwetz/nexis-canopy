@@ -18,6 +18,7 @@
  */
 
 import { guessGenre } from "./guess";
+import { readNotes, type Note } from "./notes";
 import { grow, speller } from "./spelling";
 import type { Artist, Family, GenreTree, Placings, Players, Taxonomy, TreeNode } from "./types";
 
@@ -33,6 +34,9 @@ export const titleCase = (s: string) =>
     .replace(/(^|[\s/(&])([a-z])/g, (_, before: string, c: string) => before + c.toUpperCase())
     .replace(/\b(Uk|Us|Edm|Idm|Dj)\b/g, (w) => w.toUpperCase());
 
+/** Genres better known here by another name than the one Wikipedia uses. */
+const LABELS: Record<string, string> = { "hip-hop production": "Producers" };
+
 /** The genre a node stands for, as the taxonomy spells it. */
 export const genreOf = (n: TreeNode): string | null => (n.kind === "genre" ? n.id.slice("genre:".length) : n.kind === "family" ? (n.family?.roots[0] ?? null) : null);
 
@@ -45,7 +49,7 @@ export function buildTree(
   artists: readonly Artist[],
   known: Taxonomy,
   families: readonly Family[],
-  { players = {}, placings = {}, before }: { players?: Players; placings?: Placings; before?: GenreTree } = {},
+  { players = {}, placings = {}, notes = [], before }: { players?: Players; placings?: Placings; notes?: readonly Note[]; before?: GenreTree } = {},
 ): GenreTree {
   const taxonomy = grow(known, families, artists.flatMap((a) => [...a.genres, ...(a.near ?? []).flat()]));
   const rootOf = new Map(families.flatMap((f) => f.roots.map((r) => [r, f] as const)));
@@ -66,13 +70,22 @@ export function buildTree(
   const guessed = new Set<Artist>();
   const weight = artists.map((_, i) => 1 / Math.sqrt(i + 1));
   const total = weight.reduce((a, b) => a + b, 0) || 1;
-  const listed = artists.map((a) => {
+  const noted = readNotes(artists, notes);
+  const sure = artists.map((a, i) => {
     const own = evidence(a, spell);
+    const said = noted[i].note?.genre && spell(noted[i].note!.genre!);
+    if (said) {
+      if (noted[i].note!.guess || noted[i].note!.like) guessed.add(a);
+      return new Map([[said, 1]]);
+    }
     const guess = own.size ? null : guessGenre(a, taxonomy, new Set(rootOf.keys()), spell);
     if (!guess) return own;
     guessed.add(a);
     return new Map([[guess, 1]]);
   });
+  // whoever makes the same music as somebody here goes wherever they go
+  const leads = noted.map(({ lead }, i) => (lead !== null && !placings[artists[i].id] && (sure[lead].size || placings[artists[lead].id]) ? lead : null));
+  const listed = sure.map((own, i) => (leads[i] === null ? own : sure[leads[i]!]));
   const genresOf = artists.map((a, i) => (placings[a.id] ? [placings[a.id], ...[...listed[i].keys()].filter((g) => g !== placings[a.id])] : [...listed[i].keys()]));
 
   /** The families a genre could belong to, each with its part of 1. */
@@ -95,7 +108,7 @@ export function buildTree(
     const all = [...scores.values()].reduce((a, b) => a + b, 0);
     for (const [f, s] of scores) played.set(f, (played.get(f) ?? 0) + (s / all) * weight[i] / total);
   });
-  const familyOf = artists.map((a, i): Family | null => {
+  const ownFamily = artists.map((a, i): Family | null => {
     const placed = placings[a.id];
     const scores = placed ? spread(placed) : familyScores[i];
     const lean = ([f, s]: [Family, number]) => s * (1 + 0.2 * (played.get(f) ?? 0));
@@ -105,6 +118,7 @@ export function buildTree(
     if (!placed && was && best && (scores.get(was) ?? 0) > best[1] * 0.7) return was;
     return best?.[0] ?? null;
   });
+  const familyOf = ownFamily.map((f, i) => (leads[i] === null ? f : ownFamily[leads[i]!]));
 
   const shared = new Map<string, number>(); // how many artists of the library a genre would hold
   const pull = new Map<string, Map<Family, number>>(); // and where they would take it
@@ -156,10 +170,11 @@ export function buildTree(
     if (have) return have;
     const up = parentOf(g);
     const parent = up ? genreNode(up) : familyNode(other);
-    return attach({ id: genreId(g), kind: "genre", label: titleCase(g), family: parent.family, parent: parent.id });
+    return attach({ id: genreId(g), kind: "genre", label: LABELS[g] ?? titleCase(g), family: parent.family, parent: parent.id });
   };
 
-  artists.forEach((artist, i) => {
+  const homes: (string | null | undefined)[] = [];
+  const place = (artist: Artist, i: number) => {
     const mine = familyOf[i];
     const company = (g: string) => Math.max(0, (shared.get(g) ?? 0) - (listed[i].get(g) ?? 0));
     const score = (g: string) => (listed[i].get(g) ?? 0) ** 0.8 * (rootOf.has(g) ? 0.3 : 1 + 0.12 * Math.min(3, depthOf(g))) * (1 + 0.5 * Math.log2(1 + company(g)));
@@ -171,14 +186,18 @@ export function buildTree(
     const kept = was ? genreOf(before!.nodes.get(was)!) : null;
     const fits = genresOf[i].filter((g) => endsIn(g) === mine);
     const best = [...fits].sort((a, b) => score(b) - score(a) || (a < b ? -1 : 1))[0] ?? mine?.roots[0];
-    const home = placings[artist.id] ?? (kept && fits.includes(kept) && score(kept) * 2 > score(best) ? kept : best);
+    const lead = leads[i];
+    const home = placings[artist.id] ?? (lead !== null ? homes[lead] : null) ?? (kept && fits.includes(kept) && score(kept) * 2 > score(best) ? kept : best);
+    homes[i] = home;
     const parent = home ? genreNode(home) : familyNode(other);
     const node = attach({ id: artistId(artist), kind: "artist", label: artist.name, family: parent.family, parent: parent.id, artist: { ...artist, rank: i + 1 } });
-    if (guessed.has(artist) && !placings[artist.id]) node.guessed = true;
+    if (!placings[artist.id] && (lead === null ? guessed.has(artist) : guessed.has(artists[lead]) && !placings[artists[lead].id])) node.guessed = true;
     for (let up: TreeNode | undefined = node; up; up = up.parent ? nodes.get(up.parent) : undefined) {
       if (up.kind !== "you") up.share += weight[i] / total;
     }
-  });
+  };
+  artists.forEach((a, i) => leads[i] === null && place(a, i));
+  artists.forEach((a, i) => leads[i] !== null && place(a, i));
 
   // A genre that only passes through to one other genre says nothing: skip it.
   for (const n of [...nodes.values()]) {
@@ -209,13 +228,15 @@ export function buildTree(
     n.also = genresOf[i].map((g) => (rootOf.has(g) ? familyId(rootOf.get(g)!) : genreId(g))).filter((id) => nodes.has(id) && id !== n.parent);
   });
 
+  // that Wikidata never heard of a genre the listener named does not make it rare
+  const named = new Set(notes.map((n) => n.genre && spell(n.genre)));
   // how many play a genre counts everybody who plays a kind of it
   const crowd = new Map<string, number>();
   for (const [g, n] of Object.entries(players)) for (const x of [g, ...above(g)]) add(crowd, x, n);
   for (const n of nodes.values()) {
     if (n.kind === "genre") {
       n.players = crowd.get(genreOf(n)!) ?? 0;
-      n.rare = Object.keys(players).length > 0 && n.players < RARE;
+      n.rare = Object.keys(players).length > 0 && n.players < RARE && !named.has(genreOf(n)!);
     } else if (n.kind !== "family" || n.family === other) continue;
     const only = n.children.length === 1 ? nodes.get(n.children[0])! : null;
     if (only?.kind === "artist" && !artists.some((a) => artistId(a) !== only.id && nodes.get(artistId(a))!.also.includes(n.id))) n.solo = only.solo = true;

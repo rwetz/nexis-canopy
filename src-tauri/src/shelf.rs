@@ -185,6 +185,15 @@ impl Spotify {
         Ok(all)
     }
 
+    /// For artists that came without one: songs only name who made them.
+    pub fn picture(&self, artist: &str) -> Result<Option<String>, String> {
+        if !plain(artist) {
+            return Err("That is not an artist.".into());
+        }
+        let got = self.get_signed_in(&format!("{}/artists/{artist}", self.hosts.api))?;
+        Ok(picture(&got["images"]))
+    }
+
     /// An artist's albums, newest first. Whoever has none shows their singles.
     pub fn albums(&self, artist: &str) -> Result<Vec<Album>, String> {
         if !plain(artist) {

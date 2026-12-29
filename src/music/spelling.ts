@@ -29,6 +29,8 @@ const SAME: Record<string, string> = {
   rock: "rock music",
   "singer/songwriter": "singer-songwriter",
   neoclassical: "classical music",
+  "detroit hip hop": "detroit rap",
+  "flint hip hop": "flint rap",
 };
 
 /**

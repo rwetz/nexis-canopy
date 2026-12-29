@@ -18,7 +18,8 @@ first in each group. Spotify facts are in [SCOPE.md](SCOPE.md).
 | Built | **Seasons**: play 1 year, 6 months, 4 weeks as one growth film | Answers "how is my taste changing" best |
 | Next | **New growth**: buds on artists that are in 4 weeks but not in 1 year | Same question, at a glance |
 | Next | **Auto world**: the background follows the genre playing now | Joins the two new parts together |
-| Later | Pictures inside the artist shapes when zoomed in | Spotify forbids cropping album covers; check artist pictures first |
+| Later | Genius: who produced a song, and what it says about small artists | The listener's own Genius access token. No genre field that we could confirm; read its docs and terms first |
+| Built | Artist pictures on their shapes when zoomed in | Shown whole: Spotify forbids cropping |
 | Later | Poster export | Needs the Spotify mark and a link on it |
 | Later | Your own world: pick a pattern and a colour | After the three have settled |
 | Later | Constellations: hover a star and its neighbours join up | Space only |

@@ -27,6 +27,8 @@ use serde_json::Value;
 use crate::spotify::{lock, Hosts};
 
 const KEEP: u64 = 30 * 24 * 3600;
+/// Goes up when there is a new way to look: whoever nothing was found for is asked about again.
+const WAYS: u8 = 1;
 const BATCH: usize = 50;
 const MOST_GENRES: usize = 12;
 /// How many others say something about an artist, and when that is enough.
@@ -73,6 +75,8 @@ struct Page {
     found: Genres,
     next: Next,
     at: u64,
+    #[serde(default)]
+    ways: u8,
 }
 
 /// One artist to look up. Their name is only used if their ID leads nowhere.
@@ -99,7 +103,7 @@ impl GenreBook {
             .and_then(|f| std::fs::read(f).ok())
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
-        pages.retain(|_, p| now().saturating_sub(p.at) < KEEP);
+        pages.retain(|_, p| now().saturating_sub(p.at) < KEEP && (p.ways == WAYS || !p.found.genres.is_empty() || !p.found.near.is_empty()));
         Self { file, pages: Mutex::new(pages), last_call: Mutex::default() }
     }
 
@@ -136,7 +140,7 @@ impl GenreBook {
             let found = wikidata(http, &hosts.wikidata, SPOTIFY_ID, batch)?;
             let new: Vec<_> = batch.iter().map(|id| ((*id).clone(), known_from_wikidata(found.get(*id)))).collect();
             all.extend(new.iter().map(|(id, f)| (id.clone(), f.clone())));
-            self.write(new.into_iter().map(|(id, found)| (id, Page { found, next: Next::MusicBrainz, at: now() })).collect(), current);
+            self.write(new.into_iter().map(|(id, found)| (id, Page { found, next: Next::MusicBrainz, at: now(), ways: WAYS })).collect(), current);
         }
         Ok(all)
     }
@@ -158,7 +162,7 @@ impl GenreBook {
         };
         let Page { mut found, next, .. } = pages[&who.id].clone();
         let next = match next {
-            Next::Name => match self.by_name(http, hosts, &who.name)? {
+            Next::Name => match self.by_name(http, hosts, owner(&who.name))? {
                 Some(a) => {
                     learn(&mut found, &a);
                     let mbid = a["id"].as_str().unwrap_or_default().to_string();
@@ -182,7 +186,7 @@ impl GenreBook {
             }
             Next::MusicBrainz | Next::Nothing => Next::Nothing,
         };
-        self.write(vec![(who.id.clone(), Page { found: found.clone(), next, at: now() })], current);
+        self.write(vec![(who.id.clone(), Page { found: found.clone(), next, at: now(), ways: WAYS })], current);
         Ok(HashMap::from([(who.id.clone(), found)]))
     }
 
@@ -202,7 +206,7 @@ impl GenreBook {
                     Some(mbid) => Next::Releases(mbid.into()),
                     None => Next::Name,
                 };
-                ((*id).clone(), Page { found, next, at: now() })
+                ((*id).clone(), Page { found, next, at: now(), ways: WAYS })
             })
             .collect();
         let out = new.iter().map(|(id, p)| (id.clone(), p.found.clone())).collect();
@@ -316,6 +320,14 @@ impl GenreBook {
             }
         }
         Err("MusicBrainz is busy.".into())
+    }
+}
+
+/// "Veeze Archive" is about Veeze. `notes.ts` has the same rule.
+fn owner(name: &str) -> &str {
+    match name.trim().rsplit_once(char::is_whitespace) {
+        Some((who, last)) if matches!(last.to_lowercase().as_str(), "archive" | "archives" | "archived" | "vault" | "vaults") => who.trim_end(),
+        _ => name,
     }
 }
 

@@ -345,6 +345,7 @@ fn grows_trees_from_the_shelf_and_from_playlists() {
         _ if r.contains("/me/tracks") => ok(&format!(
             r#"{{"total":3,"items":[{{"added_at":"2021-03-09T00:00:00Z","track":{one}}},{{"added_at":"2020-01-01T00:00:00Z","track":{two}}},{{"added_at":"2019-01-01T00:00:00Z","track":{three}}}]}}"#
         )),
+        _ if r.contains(" /artists/a2 ") => ok(r#"{"images":[{"url":"face","width":320}]}"#),
         _ if r.contains("/me/following") => ok(r#"{"artists":{"items":[{"id":"a3","name":"Followed"}],"cursors":{"after":null}}}"#),
         _ if r.contains("/me/playlists") => ok(r#"{"items":[{"id":"p1","name":"Mine","owner":{"id":"me"},"items":{"total":1}},{"id":"p2","name":"Theirs","owner":{"id":"you"}}]}"#),
         _ if r.contains("/playlists/p1/items") => ok(&format!(r#"{{"items":[{{"item":{two}}}]}}"#)),
@@ -358,6 +359,7 @@ fn grows_trees_from_the_shelf_and_from_playlists() {
     assert_eq!(who("forgotten"), ["a2", "a3"]);
     assert_eq!(who("playlist:p1"), ["a2"]);
     assert_eq!(s.playlists().unwrap().iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Mine"]);
+    assert_eq!(s.picture("a2").unwrap().as_deref(), Some("face"));
     let shelf = s.shelf().unwrap();
     assert_eq!((shelf.songs[0].added.as_str(), shelf.songs[0].track.year, shelf.cut), ("2021-03-09", Some(1997), 0));
 

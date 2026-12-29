@@ -1,6 +1,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { IN_TAURI } from "@nexis/design";
 import { DOCK, type Dock } from "./dock";
+import { skipped, type Note } from "./music/notes";
 import type { Album, Artist, Family, Genres, Library, Placings, Players, Playing, PlaylistInfo, Shelf, Show, Taxonomy, TimeRange, Track } from "./music/types";
 
 /**
@@ -33,6 +34,7 @@ export const cancelConnect = () => call<void>("cancel_connect");
 /** Forgets the account and everything loaded from it. */
 export const disconnect = () => {
   albums.clear();
+  pictures.clear();
   return call<void>("disconnect");
 };
 
@@ -42,7 +44,11 @@ export const isRange = (s: Source): s is TimeRange => !s.startsWith("playlist:")
 
 /** The listener's top artists, most played first: the sample until Spotify is connected. */
 export async function loadLibrary(range: Source | "saved" | "forgotten"): Promise<Library> {
-  if ((await connection()).kind !== "none") return call<Library>("load_library", { range });
+  if ((await connection()).kind !== "none") {
+    const [library, notes] = await Promise.all([call<Library>("load_library", { range }), import("./data/notes.json")]);
+    const skip = skipped(notes.default);
+    return { ...library, artists: library.artists.filter((a) => !skip(a)) };
+  }
   const { default: sample } = await import("./data/sample-library.json");
   const genres = sample.artists as Record<string, string[]>;
   const artists: Artist[] = sample.ranges[range as TimeRange].map((name) => ({ id: name, name, genres: genres[name] }));
@@ -76,6 +82,16 @@ export const loadShelf = () => call<Shelf>("load_shelf");
 export const loadPlaylists = () => call<PlaylistInfo[]>("load_playlists");
 export const playlistTracks = (id: string) => call<Track[]>("playlist_tracks", { id });
 export const loadShows = () => call<Show[]>("load_shows");
+const pictures = new Map<string, Promise<string | null>>();
+/** For artists that came without one, as in playlists. Asked once per artist. */
+export function loadPicture(artist: string): Promise<string | null> {
+  const have = pictures.get(artist);
+  if (have) return have;
+  const asked = call<string | null>("load_picture", { artist });
+  pictures.set(artist, asked);
+  asked.catch(() => pictures.delete(artist));
+  return asked;
+}
 const albums = new Map<string, Promise<Album[]>>();
 /** Asked once per artist: the canvas and the details card both show them. */
 export function loadAlbums(artist: string): Promise<Album[]> {
@@ -115,9 +131,9 @@ export async function openPage(url: string): Promise<void> {
 }
 
 /** Genre knowledge that ships with the app (Wikidata, CC0). */
-export async function loadGenres(): Promise<{ taxonomy: Taxonomy; families: Family[]; players: Players }> {
-  const [taxonomy, families, players] = await Promise.all([import("./data/taxonomy.json"), import("./data/families.json"), import("./data/players.json")]);
-  return { players: players.default as Players, taxonomy: taxonomy.default as Taxonomy, families: families.default as Family[] };
+export async function loadGenres(): Promise<{ taxonomy: Taxonomy; families: Family[]; players: Players; notes: Note[] }> {
+  const [taxonomy, families, players, notes] = await Promise.all([import("./data/taxonomy.json"), import("./data/families.json"), import("./data/players.json"), import("./data/notes.json")]);
+  return { notes: notes.default, players: players.default as Players, taxonomy: taxonomy.default as Taxonomy, families: families.default as Family[] };
 }
 
 const SETTINGS_FILE = "settings.json";

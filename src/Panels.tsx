@@ -21,7 +21,7 @@ import {
   useLoad,
   useTheme,
 } from "@nexis/design";
-import { aboutGenre, isRange, loadAlbums, openPage, playTracks, searchPage, type Source } from "./backend";
+import { aboutGenre, isRange, loadAlbums, loadPicture, openPage, playTracks, searchPage, type Source } from "./backend";
 import { useKept } from "./keep";
 import { makePalette } from "./music/paint";
 import { descendants, genreOf, nextDoor, titleCase } from "./music/tree";
@@ -109,6 +109,8 @@ export function Details({
   const songs = n?.kind === "artist" ? tracks.filter((t) => t.artists.some(([a]) => a === n.artist!.id)).slice(0, 4) : [];
   const own = n?.artist && library.source === "spotify" ? `spotify:artist:${n.artist.id}` : null;
   const { kept, toggle } = useKept(own ? [own, ...songs.map((s) => `spotify:track:${s.id}`)] : [], full);
+  const bare = own && !n!.artist!.image ? n!.artist!.id : null;
+  const late = useLoad(() => (bare ? loadPicture(bare) : Promise.resolve(null)), [bare]);
   const [starting, setStarting] = React.useState(false);
   if (!n) return null; // selected in another time range, and not in this one
   const play = async (how: "now" | "later") => {
@@ -122,7 +124,7 @@ export function Details({
     if (!full) return onAllow();
     playTracks([song.id]).then(onPlayed, (e: Error) => toast.error("Could not play this", { description: e.message }));
   };
-  const picture = n.artist?.image ?? n.show?.image;
+  const picture = n.artist?.image ?? n.show?.image ?? (late.state.status === "ready" ? late.state.data : null);
   const web = n.artist?.url ?? n.show?.url;
   const parent = n.parent ? tree.nodes.get(n.parent) : undefined;
   const artists = artistsOn(tree, id);

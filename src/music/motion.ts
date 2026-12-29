@@ -11,7 +11,7 @@
  */
 
 import type { Point } from "@nexis/design";
-import type { Placed } from "./layout";
+import { orbitOf, type Placed } from "./layout";
 import type { GenreTree } from "./types";
 
 /** `pop` is the extra size of a node that was just touched, as a part of `r`, with its own spring. */
@@ -33,6 +33,11 @@ export class Motion {
   readonly waves: Wave[] = [];
   /** Seconds of movement so far. Stops while the picture is still, so nothing jumps when it resumes. */
   clock = 0;
+  /** Moons and the waiting belt only move while this is on. */
+  turning = false;
+  private turn = 0;
+  /** The genre a dragged artist would land on. */
+  drop: string | null = null;
   /** The node under the pointer: it swells. */
   hover: string | null = null;
   private held: { id: string; dx: number; dy: number; at: Point } | null = null;
@@ -65,6 +70,7 @@ export class Motion {
   }
   release() {
     this.held = null;
+    this.drop = null;
   }
 
   /** A click: a ring runs out from the node and knocks its neighbours outward. */
@@ -88,6 +94,7 @@ export class Motion {
   step(dt: number, instant: boolean): boolean {
     if (!this.tree) return false;
     this.clock += dt;
+    if (this.turning && !instant) this.turn += dt;
     for (const w of this.waves) w.age += dt;
     while (this.waves.length && (instant || this.waves[0].age > WAVE_LIFE)) this.waves.shift();
     let moving = this.waves.length > 0;
@@ -101,7 +108,7 @@ export class Motion {
     for (const id of this.order) {
       const b = this.bodies.get(id)!;
       const h = this.home.get(id)!;
-      const swell = id === this.hover || id === this.held?.id ? POP : 0;
+      const swell = id === this.drop ? POP * 2 : id === this.hover || id === this.held?.id ? POP : 0;
       if (instant) b.pop = swell;
       else if (Math.abs(swell - b.pop) > 0.002 || Math.abs(b.vpop) > 0.02) {
         b.vpop += ((swell - b.pop) * 320 - b.vpop * 16) * dt;
@@ -118,8 +125,20 @@ export class Motion {
       const parent = this.tree!.nodes.get(id)!.parent;
       const pb = parent ? this.bodies.get(parent)! : null;
       const ph = parent ? this.home.get(parent)! : null;
-      const tx = h.x + (pb && ph ? (pb.x - ph.x) * 0.9 : 0);
-      const ty = h.y + (pb && ph ? (pb.y - ph.y) * 0.9 : 0);
+      const n = this.tree!.nodes.get(id)!;
+      let tx = h.x + (pb && ph ? (pb.x - ph.x) * 0.9 : 0);
+      let ty = h.y + (pb && ph ? (pb.y - ph.y) * 0.9 : 0);
+      if (n.drifting) {
+        const far = Math.hypot(h.x, h.y);
+        const a = h.angle + this.turn * 0.025;
+        tx = Math.cos(a) * far;
+        ty = Math.sin(a) * far;
+      } else if (n.solo && n.kind === "artist" && pb && ph) {
+        const a = h.angle + this.turn * 0.55;
+        const far = orbitOf(ph.r, h.r);
+        tx = pb.x + Math.cos(a) * far;
+        ty = pb.y + Math.sin(a) * far;
+      }
       if (instant) {
         b.x = tx;
         b.y = ty;

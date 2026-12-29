@@ -15,6 +15,7 @@ These facts shaped the design.
 |---|---|
 | The free "Personal" tier no longer has `genres` on artists. The [OpenAPI schema](https://developer.spotify.com/reference/web-api/open-api-schema-personal.yaml) lists only links, id, images, name, type and uri. | Genres must come from somewhere else (below). This is the biggest change to the original idea. |
 | `GET /me/top/artists` gives an order, not play counts, for about 4 weeks, 6 months or 1 year, 50 at a time. Scope: `user-top-read`. | Size comes from rank. The app never claims minutes or plays. |
+| Still there: top tracks, recently played (50), currently playing, pictures, playlists. Gone: popularity, followers, an artist's top tracks. Not listed any more: related artists, recommendations, audio features. | Now playing and last plays use two more scopes. "Next door" genres come from Wikidata, not from Spotify. |
 | The app's owner needs Spotify Premium, and a Personal app allows the owner plus five people. | A personal tool. Anyone else brings their own client ID. |
 | Sign-in for desktop is PKCE with a loopback address: `http://127.0.0.1:<port>/callback`, never `localhost`. The dashboard wants a port; sign-in may then use any port with the same path. | Register `http://127.0.0.1:8000/callback`. The app picks a free port each time. No client secret. |
 | A sign-in lasts 180 days, and each refresh token works once. | The newest token is always saved, and an ended sign-in shows one "Sign in again" button. |
@@ -42,16 +43,24 @@ legal advice.
 
 | Source | Used for | Notes |
 |---|---|---|
-| Wikidata, bundled | Which genre belongs to which (4,152 genres) | CC0. Rebuilt by hand with `pnpm taxonomy`; never fetched at runtime. |
-| Wikidata, live | An artist's genres, looked up by Spotify artist ID (property P1902) | Many artists per request. In a spot check of 8 well-known artist IDs, 7 matched. Coverage of small artists is unknown: measure it first. |
-| MusicBrainz, live | Artists Wikidata has no genre for, looked up by Spotify URL | One request a second, two per artist, so they fill in while you look. Often briefly busy: two more tries, then a Resume button. |
-| You | Anything still wrong or missing | Pick a genre by hand; it is remembered. Until then the artist hangs on "Elsewhere". |
+| Wikidata, bundled | Which genre belongs to which (5,144 genres), and how many artists play each | CC0. Rebuilt by hand with `pnpm taxonomy`; never fetched at runtime. |
+| Wikidata, live | An artist's genres, by Spotify artist ID (P1902), 50 at a time | Names shared by all languages sit under `mul`, not `en`: "punk rock" is one. |
+| MusicBrainz, live | The same 50 artists again: ID to its own ID in one request, then listeners' tags in one more | Everybody is asked about, also those Wikidata answered: its answer may be useless ("popular music"). |
+| MusicBrainz releases | An artist nobody tagged | One request each: the genres their releases have in common. |
+| The name itself | A genre on no list | `HEADS` in `spelling.ts`: "desert trap" is a trap. |
+| You | Anything still wrong | Drag an artist to a genre, or pick one in the details card. |
 
-Lookups send artist IDs to Wikidata and MusicBrainz, never your account.
+Lookups send artist IDs, never names and never your account. Opening a genre's
+details sends the genre's name to Wikipedia.
 
-Sources spell genres differently ("hip hop", "hip-hop"). `src/music/spelling.ts`
-brings them together; it places 1,574 of MusicBrainz's 2,233 genres, before the
-hand-added ones in `scripts/build-taxonomy.mjs`. What is left is mostly rare.
+**Why so many landed on Elsewhere** (measured 2026-12-28 on public data):
+MusicBrainz turned down 17 of 29 requests and the app gave up after 3 tries;
+10% of genre uses on Wikidata had a name the app could not place (now 2%, much
+of it not music); an unusable Wikidata answer stopped the search. Of 50 mixed
+artists, MusicBrainz linked 39 and had tags for 35 of those.
+
+Until an artist's lookup is finished it drifts on a belt outside the tree
+instead of hanging on Elsewhere.
 
 ## How the tree is built
 
@@ -71,8 +80,14 @@ Flat and bright: every fill is one solid colour, no gradients or glows.
 - **Family:** its own colour and its own silhouette (`src/data/families.json`):
   spiky for rock, a square for electronic, petals for jazz.
 - **Level:** families have three nested shapes, genres two, artists one light one.
+- **Rare genres** (fewer than 30 artists on Wikidata) are cut crystals with three
+  shards. **A genre with one artist** has that artist as a moon. Both at once
+  also sends out a pulse.
+- **Worlds:** seven backgrounds (`src/worlds/`, colours in `src/data/worlds.json`),
+  each for light and dark, two to four flat tones close to the ground. A new one
+  opens out from the middle.
 - **Movement:** shapes turn, beats run out along the trunks, a click sends out a
-  ring that knocks the neighbours. "Living galaxy" in Settings turns the idle
+  ring that knocks the neighbours. "Keep moving" in Settings turns the idle
   movement off; it also stops with reduced motion and when the window is not in use.
 - **Stars:** dots from far away, small Nexis heptagrams when you zoom in.
 
@@ -86,7 +101,7 @@ Flat and bright: every fill is one solid colour, no gradients or glows.
 - [x] Switching time range glides nodes to their new places
 - [x] Welcome, settings, all themes, reduced motion
 
-### 1. Your music (built, not yet tried with a real account)
+### 1. Your music (done; now playing and last plays not yet tried with a real account)
 
 - [x] Guided Connect dialog, Disconnect (which deletes everything)
 - [x] PKCE sign-in in Rust; refresh token in the OS keychain
@@ -100,8 +115,9 @@ minutes, and restarting the app does not ask them to sign in again.
 ### 2. Trust the tree
 
 - [x] Genre aliases ("hip hop" and "hip-hop", "r&b" and "rhythm and blues")
-- [ ] Fix an artist's genre by hand
-- [ ] Artist pictures and the official Spotify mark
+- [x] Fix an artist's genre by hand: drag it, or pick from a list
+- [x] Artist pictures
+- [ ] The official Spotify mark
 
 **Done when** fewer than 1 in 20 of your artists hang on "Elsewhere".
 
@@ -114,17 +130,17 @@ minutes, and restarting the app does not ask them to sign in again.
 
 ### 4. A living sky
 
-- [ ] Shooting stars, now and then, leaving a trail in a family's colour
+- [x] Shooting stars, now and then, leaving a trail in a family's colour
 - [ ] Constellations: hover a star and its neighbours join up
 - [ ] A comet from the old place to the new one when an artist changes genre between ranges
 - [ ] Meteor shower when a range has many new artists
 - [ ] Stars that shy away from the pointer
 
-All of it obeys "Living galaxy" and reduced motion.
+All of it obeys "Keep moving" and reduced motion.
 
 ## Not in scope
 
-Playback, playlists, recommendations, audio features, social sharing, mobile,
+Playback control, recommendations, audio features, social sharing, mobile,
 play counts, and any AI model reading Spotify data (the policy forbids it).
 
 ## Commands
@@ -136,8 +152,11 @@ play counts, and any AI model reading Spotify data (the policy forbids it).
 | `cancel_connect` | | nothing; ends the wait |
 | `disconnect` | | nothing; clears the keychain entry, memory and the genre file |
 | `load_library` | `range` | artists in order, with the genres known so far, and how many are `waiting` |
+| `load_tracks` | `range` | up to 50 top tracks, in memory only |
+| `now_playing` | | the current track, or nothing |
+| `last_played` | | the last 50 tracks, newest first, not kept |
+| `about_genre` | `genre` | Wikipedia's first lines and the page address, or nothing |
 | `more_genres` | `range` | a few more genres, and how many are still `waiting`; the window calls it until 0 |
-| `set_artist_genre` | `artistId`, `genre` | nothing (milestone 2) |
 
 ## Risks
 

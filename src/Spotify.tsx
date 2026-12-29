@@ -27,15 +27,15 @@ import {
   toast,
   useLoad,
 } from "@nexis/design";
-import { cancelConnect, connect, connection, disconnect, moreGenres, openPage } from "./backend";
-import type { Library, TimeRange } from "./music/types";
+import { cancelConnect, connect, connection, disconnect, lastPlayed, moreGenres, nowPlaying, openPage } from "./backend";
+import type { Library, TimeRange, Track } from "./music/types";
 
 const DASHBOARD = "https://developer.spotify.com/dashboard";
 /** Spotify wants a port here but accepts any port at sign-in, so this one is only an example that passes its form. */
 const REDIRECT = "http://127.0.0.1:8000/callback";
 
-/** `onChange` runs whenever the account is a different one, to load its tree. */
-export function useSpotify(onChange: () => void) {
+/** `onChange` runs whenever the account is a different one, to load its tree; `onLeave` when it is forgotten. */
+export function useSpotify(onChange: () => void, onLeave: () => void) {
   const { state, reload } = useLoad(connection, []);
   const [open, setOpen] = React.useState(false);
   const changed = () => {
@@ -52,6 +52,7 @@ export function useSpotify(onChange: () => void) {
     leave: () =>
       disconnect().then(
         () => {
+          onLeave();
           changed();
           toast.success("Spotify disconnected", { description: "Everything loaded from it has been deleted." });
         },
@@ -60,6 +61,47 @@ export function useSpotify(onChange: () => void) {
   };
 }
 export type Spotify = ReturnType<typeof useSpotify>;
+
+const POLL = 10_000;
+/** What is playing, asked for every few seconds while the window is visible, and the last plays on request. */
+export function useLive(spotify: Spotify) {
+  const may = spotify.account?.kind === "connected" && spotify.account.live;
+  const [track, setTrack] = React.useState<Track | null>(null);
+  const [recent, setRecent] = React.useState<Track[] | null>(null);
+  React.useEffect(() => {
+    if (!may) return;
+    let timer = 0;
+    let live = true;
+    const ask = async () => {
+      let next = POLL;
+      if (!document.hidden) {
+        try {
+          const now = await nowPlaying();
+          if (live) setTrack((t) => (t?.id === now?.id ? t : now));
+        } catch {
+          next = POLL * 6; // an extra: it tries again later instead of complaining
+          if (live) setTrack(null);
+        }
+      }
+      if (live) timer = window.setTimeout(ask, next);
+    };
+    void ask();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+      setTrack(null);
+      setRecent(null);
+    };
+  }, [may]);
+  const toggleRecent = () => {
+    if (recent) return setRecent(null);
+    lastPlayed().then(setRecent, (e: Error) => toast.error("Could not load your last plays", { description: e.message }));
+  };
+  return { may, track, recent, toggleRecent };
+}
+
+/** Seconds to wait after each failure in a row. After the last one, a button. */
+const AGAIN = [5, 15, 40];
 
 /**
  * Looks up the genres still missing, a few at a time, so the tree fills in
@@ -75,16 +117,23 @@ export function useGenreFill(library: Library | null, range: TimeRange) {
     let live = true;
     void (async () => {
       let waiting = library.waiting;
+      let failures = 0;
       setProgress({ of: library, waiting, stuck: null });
       while (live && waiting > 0) {
         try {
           const step = await moreGenres(range);
           if (!live) return;
           waiting = step.waiting;
+          failures = 0;
           if (Object.values(step.genres).some((g) => g.length > 0)) setFound((f) => ({ ...f, ...step.genres }));
           setProgress({ of: library, waiting, stuck: null });
         } catch (e) {
-          if (live) setProgress({ of: library, waiting, stuck: e instanceof Error ? e.message : String(e) });
+          if (!live) return;
+          if (failures < AGAIN.length) {
+            await new Promise((r) => setTimeout(r, AGAIN[failures++] * 1000));
+            continue;
+          }
+          setProgress({ of: library, waiting, stuck: e instanceof Error ? e.message : String(e) });
           return;
         }
       }
@@ -96,11 +145,12 @@ export function useGenreFill(library: Library | null, range: TimeRange) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [library, attempt]);
 
-  const filled = React.useMemo(
-    () => library && { ...library, artists: library.artists.map((a) => (found[a.id]?.length ? { ...a, genres: found[a.id] } : a)) },
-    [library, found],
-  );
   const now = progress && progress.of === library ? progress : null;
+  const over = now?.waiting === 0;
+  const filled = React.useMemo(
+    () => library && { ...library, artists: library.artists.map((a) => ({ ...a, genres: found[a.id]?.length ? found[a.id] : a.genres, looking: !!a.looking && !over })) },
+    [library, found, over],
+  );
   return { library: filled, waiting: now?.waiting ?? 0, stuck: now?.stuck ?? null, resume: () => setAttempt((n) => n + 1) };
 }
 
@@ -116,7 +166,7 @@ export function ConnectDialog({ spotify }: { spotify: Spotify }) {
 }
 
 function ConnectForm({ spotify }: { spotify: Spotify }) {
-  const [clientId, setClientId] = React.useState(spotify.account?.kind === "expired" ? spotify.account.clientId : "");
+  const [clientId, setClientId] = React.useState(spotify.account && "clientId" in spotify.account ? spotify.account.clientId : "");
   const [phase, setPhase] = React.useState<"form" | "waiting">("form");
   const [error, setError] = React.useState<string | null>(null);
   const waiting = React.useRef(false);
@@ -268,6 +318,13 @@ export function SpotifySettings({ spotify }: { spotify: Spotify }) {
           )}
         </div>
       </SettingRow>
+      {account?.kind === "connected" && !account.live && (
+        <SettingRow label="What you are playing" description="Sign in once more to let Canopy read the current song and your last 50 plays. It only reads." align="stretch" className="grid-cols-1">
+          <Button variant="secondary" size="sm" className="justify-self-start" onClick={() => spotify.setDialogOpen(true)}>
+            Allow
+          </Button>
+        </SettingRow>
+      )}
     </SettingsGroup>
   );
 }

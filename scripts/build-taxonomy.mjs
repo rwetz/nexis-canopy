@@ -60,7 +60,7 @@ const EXTRA = {
   "film score": "video game music, musical play, musical, musical theatre, show tune, cabaret, spoken word, comedy music, comedy, novelty music, novelty song, poetry, children's music, children's song, soundtrack, production music, standup comedy, observational comedy, christmas music",
 };
 // Genres with a parent that puts them on the wrong branch: only this one stays.
-const ONLY = { "contemporary r&b": "rhythm and blues", "christian music": "rhythm and blues", "experimental music": null, "world music": null };
+const ONLY = { "alternative hip-hop": "hip-hop", "contemporary r&b": "rhythm and blues", "christian music": "rhythm and blues", "experimental music": null, "world music": null };
 for (const [up, list] of Object.entries(EXTRA)) for (const g of list.split(", ")) parents.set(g, new Set([...(parents.get(g) ?? []), up]));
 for (const [g, up] of Object.entries(ONLY)) parents.set(g, new Set(up ? [up] : []));
 

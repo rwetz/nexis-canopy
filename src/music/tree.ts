@@ -15,12 +15,14 @@
  *    support in this library wins, so the shape follows the listener.
  */
 
-import { speller } from "./spelling";
-import type { Artist, Family, GenreTree, Taxonomy, TreeNode } from "./types";
+import { grow, speller } from "./spelling";
+import type { Artist, Family, GenreTree, Placings, Players, Taxonomy, TreeNode } from "./types";
 
 export const ROOT = "you";
 const familyId = (f: Family) => `family:${f.id}`;
 const genreId = (g: string) => `genre:${g}`;
+/** Fewer artists than this on all of Wikidata, and a genre is a rare find. */
+const RARE = 30;
 const artistId = (a: Artist) => `artist:${a.id}`;
 export const titleCase = (s: string) =>
   s
@@ -28,7 +30,16 @@ export const titleCase = (s: string) =>
     .replace(/(^|[\s/(&])([a-z])/g, (_, before: string, c: string) => before + c.toUpperCase())
     .replace(/\b(Uk|Us|Edm|Idm|Dj)\b/g, (w) => w.toUpperCase());
 
-export function buildTree(artists: readonly Artist[], taxonomy: Taxonomy, families: readonly Family[]): GenreTree {
+/** The genre a node stands for, as the taxonomy spells it. */
+export const genreOf = (n: TreeNode): string | null => (n.kind === "genre" ? n.id.slice("genre:".length) : n.kind === "family" ? (n.family?.roots[0] ?? null) : null);
+
+export function buildTree(
+  artists: readonly Artist[],
+  known: Taxonomy,
+  families: readonly Family[],
+  { players = {}, placings = {} }: { players?: Players; placings?: Placings } = {},
+): GenreTree {
+  const taxonomy = grow(known, families, artists.flatMap((a) => a.genres));
   const rootOf = new Map(families.flatMap((f) => f.roots.map((r) => [r, f] as const)));
   const other = families.find((f) => f.roots.length === 0) ?? families[families.length - 1];
   const spell = speller(taxonomy, families);
@@ -48,7 +59,7 @@ export function buildTree(artists: readonly Artist[], taxonomy: Taxonomy, famili
   const total = weight.reduce((a, b) => a + b, 0) || 1;
   const direct = new Map<string, number>();
   const support = new Map<string, number>();
-  const genresOf = artists.map((a) => [...new Set(a.genres.map(spell).filter((g) => g !== null))]);
+  const genresOf = artists.map((a) => [...new Set([placings[a.id] ?? null, ...a.genres.map(spell)].filter((g) => g !== null))]);
   genresOf.forEach((genres, i) => {
     const each = weight[i] / genres.length;
     for (const g of genres) {
@@ -84,7 +95,11 @@ export function buildTree(artists: readonly Artist[], taxonomy: Taxonomy, famili
 
   artists.forEach((artist, i) => {
     const score = (g: string) => (direct.get(g) ?? 0) * (1 + 0.4 * depthOf(g));
-    const home = [...genresOf[i]].sort((a, b) => score(b) - score(a) || (a < b ? -1 : 1))[0];
+    if (artist.looking && !genresOf[i].length) {
+      attach({ id: artistId(artist), kind: "artist", label: artist.name, family: null, parent: ROOT, artist: { ...artist, rank: i + 1 } }).drifting = true;
+      return;
+    }
+    const home = placings[artist.id] ?? [...genresOf[i]].sort((a, b) => score(b) - score(a) || (a < b ? -1 : 1))[0];
     const parent = home ? genreNode(home) : familyNode(other);
     const node = attach({ id: artistId(artist), kind: "artist", label: artist.name, family: parent.family, parent: parent.id, artist: { ...artist, rank: i + 1 } });
     for (let up: TreeNode | undefined = node; up; up = up.parent ? nodes.get(up.parent) : undefined) {
@@ -120,7 +135,27 @@ export function buildTree(artists: readonly Artist[], taxonomy: Taxonomy, famili
     const n = nodes.get(artistId(artist))!;
     n.also = genresOf[i].map((g) => (rootOf.has(g) ? familyId(rootOf.get(g)!) : genreId(g))).filter((id) => nodes.has(id) && id !== n.parent);
   });
+
+  // how many play a genre counts everybody who plays a kind of it
+  const crowd = new Map<string, number>();
+  for (const [g, n] of Object.entries(players)) for (const x of [g, ...above(g)]) add(crowd, x, n);
+  for (const n of nodes.values()) {
+    if (n.kind !== "genre") continue;
+    n.players = crowd.get(genreOf(n)!) ?? 0;
+    n.rare = Object.keys(players).length > 0 && n.players < RARE;
+    const only = n.children.length === 1 ? nodes.get(n.children[0])! : null;
+    if (only?.kind === "artist" && !artists.some((a) => artistId(a) !== only.id && nodes.get(artistId(a))!.also.includes(n.id))) n.solo = only.solo = true;
+  }
   return { root: ROOT, nodes };
+}
+
+/** Genres next to this one that are not in the tree yet, best known first. */
+export function nextDoor(tree: GenreTree, taxonomy: Taxonomy, players: Players, genre: string, most = 4): string[] {
+  const parents = new Set(taxonomy[genre] ?? []);
+  const near = Object.keys(taxonomy).filter((g) => g !== genre && !tree.nodes.has(genreId(g)) && (players[g] ?? 0) >= 8 && taxonomy[g].some((p) => p === genre || parents.has(p)));
+  // a kind of this genre is nearer than a sibling
+  const score = (g: string) => (players[g] ?? 0) * (taxonomy[g].includes(genre) ? 3 : 1);
+  return near.sort((a, b) => score(b) - score(a) || (a < b ? -1 : 1)).slice(0, most);
 }
 
 /** The node, everything above it and everything below it. */

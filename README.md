@@ -7,7 +7,7 @@
 <p align="center">Your most-played music as a tree of genres you can fly through. Part of the <a href="https://github.com/rwetz/nexis-design">Nexis</a> family.</p>
 
 <p align="center">
-  <img src="docs/main.png" alt="A tree of genres on a starry sky: a heptagram in the middle, and Rock, Electronic, Hip-hop and others branching out, each with its own bright colour and shape">
+  <img src="docs/main.png" alt="A tree of genres over dark growth rings: a heptagram in the middle, Rock, Electronic, Hip-hop and others branching out in bright shapes, rare genres as crystals, and genres with one artist circled by a moon">
 </p>
 
 **Status:** early. It opens on a sample library, and connecting Spotify is
@@ -16,6 +16,11 @@ built but new. See [the scope](docs/SCOPE.md).
 ## Features
 
 - A radial genre tree: broad genres around you, smaller ones branching off, artists at the ends
+- Rare genres are crystals, and a genre with only one artist has that artist as a moon; Finds lists them all
+- Seven worlds to grow in, from deep space to a spinning record
+- See what is playing now, and run through your last plays
+- Drag an artist to another genre if it is in the wrong place
+- Every genre explained by Wikipedia, with the genres next door you do not have yet
 - Zoom in to reveal smaller genres, then artists; double-click to fly to a branch
 - Drag any branch and it trails its artists, then springs home
 - Every family has its own colour and shape, and the stars are small heptagrams when you zoom all the way in
@@ -72,7 +77,7 @@ Wikidata and MusicBrainz, which only see artist IDs. Disconnect deletes everythi
 
 ## License
 
-Not chosen yet. Genre data in `src/data/taxonomy.json` is from [Wikidata](https://www.wikidata.org) (CC0).
+Not chosen yet. Genre data in `src/data/taxonomy.json` and `players.json` is from [Wikidata](https://www.wikidata.org) (CC0).
 
 ---
 

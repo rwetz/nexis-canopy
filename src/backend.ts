@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { IN_TAURI } from "@nexis/design";
-import type { Artist, Family, Library, Taxonomy, TimeRange } from "./music/types";
+import type { Artist, Family, Library, Placings, Players, Taxonomy, TimeRange, Track } from "./music/types";
 
 /**
  * Call a Rust command. In a browser (no Tauri) it resolves `fallback` when one
@@ -22,8 +22,8 @@ export async function call<T>(command: string, args?: Record<string, unknown>, f
 export type AppInfo = { name: string; version: string };
 export const appInfo = () => call<AppInfo>("app_info", undefined, { name: "browser", version: "0.0.0" });
 
-/** Expired: Spotify ended the sign-in (it does after 180 days), and one click renews it. */
-export type Connection = { kind: "none" } | { kind: "connected"; name: string | null } | { kind: "expired"; clientId: string };
+/** `live`: may read what is playing. Expired: Spotify ended the sign-in (it does after 180 days), and one click renews it. */
+export type Connection = { kind: "none" } | { kind: "connected"; name: string | null; live: boolean; clientId: string } | { kind: "expired"; clientId: string };
 
 export const connection = () => call<Connection>("connection", undefined, { kind: "none" });
 /** Opens the browser and resolves once Spotify has answered. */
@@ -44,6 +44,15 @@ export async function loadLibrary(range: TimeRange): Promise<Library> {
 /** Look up a few more genres. Call again until `waiting` is 0. */
 export const moreGenres = (range: TimeRange) => call<{ genres: Record<string, string[]>; waiting: number }>("more_genres", { range });
 
+/** The songs played most in a time range. The sample has none. */
+export const loadTracks = (range: TimeRange) => call<Track[]>("load_tracks", { range }, []);
+export const nowPlaying = () => call<Track | null>("now_playing", undefined, null);
+/** Newest first. */
+export const lastPlayed = () => call<Track[]>("last_played", undefined, []);
+/** Wikipedia's first lines on a genre. */
+export const aboutGenre = (genre: string) => call<{ text: string; url: string } | null>("about_genre", { genre }, null);
+export const searchPage = (genre: string) => `https://open.spotify.com/search/${encodeURIComponent(genre)}`;
+
 /** Open a web page in the user's browser. */
 export async function openPage(url: string): Promise<void> {
   if (!IN_TAURI) {
@@ -55,9 +64,9 @@ export async function openPage(url: string): Promise<void> {
 }
 
 /** Genre knowledge that ships with the app (Wikidata, CC0). */
-export async function loadGenres(): Promise<{ taxonomy: Taxonomy; families: Family[] }> {
-  const [taxonomy, families] = await Promise.all([import("./data/taxonomy.json"), import("./data/families.json")]);
-  return { taxonomy: taxonomy.default as Taxonomy, families: families.default as Family[] };
+export async function loadGenres(): Promise<{ taxonomy: Taxonomy; families: Family[]; players: Players }> {
+  const [taxonomy, families, players] = await Promise.all([import("./data/taxonomy.json"), import("./data/families.json"), import("./data/players.json")]);
+  return { players: players.default as Players, taxonomy: taxonomy.default as Taxonomy, families: families.default as Family[] };
 }
 
 const SETTINGS_FILE = "settings.json";
@@ -83,3 +92,11 @@ export const markWelcomeSeen = () => saveSetting("welcomeSeen", true);
 /** Whether the galaxy keeps moving by itself. */
 export const readAmbient = () => readSetting("ambient", true);
 export const saveAmbient = (on: boolean) => saveSetting("ambient", on);
+
+/** The background the tree grows in. */
+export const readWorld = () => readSetting("world", "space");
+export const saveWorld = (id: string) => saveSetting("world", id);
+
+/** Artists the listener put on a genre by hand. Cleared on Disconnect. */
+export const readPlacings = () => readSetting<Placings>("placings", {});
+export const savePlacings = (p: Placings) => saveSetting("placings", p);

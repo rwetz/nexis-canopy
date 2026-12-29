@@ -34,6 +34,9 @@ and backend APIs only behind `IN_TAURI` (use `src/backend.ts`).
   tested; put logic there, not in the component. `spelling.ts` matches genre
   names between sources; `shapes.ts` and `sky.ts` draw the silhouettes and stars.
   Fills are flat solid colours: no gradients, no glows.
+- `src/Panels.tsx`: details card, finds, world picker, now playing.
+- `src/worlds/worlds.ts`: the backgrounds. A new one is a painter there and a row in
+  `src/data/worlds.json`; keep it flat and quieter than the genres.
 - `src/Spotify.tsx`: the connect dialog, settings rows, and the genre fill loop.
 - `src/data/`: `taxonomy.json` is generated (`pnpm taxonomy`, do not edit);
   `families.json` holds the top-level genres with their colours and shapes, which are

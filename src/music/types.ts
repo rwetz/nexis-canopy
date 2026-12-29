@@ -14,6 +14,19 @@ export type Artist = {
   genres: string[];
   /** The artist's page on Spotify. Absent in the sample. */
   url?: string;
+  image?: string | null;
+  /** Their genres are still being looked up. */
+  looking?: boolean;
+};
+
+export type Track = {
+  id: string;
+  name: string;
+  /** ID and name, as credited. */
+  artists: [id: string, name: string][];
+  album: string;
+  image: string | null;
+  url: string;
 };
 
 export type Library = {
@@ -30,6 +43,11 @@ export type Family = { id: string; label: string; color: string; shape: Shape; r
 /** genre -> the broader genres it is a kind of. Has no loops. */
 export type Taxonomy = Record<string, string[]>;
 
+/** genre -> how many artists on Wikidata play it. */
+export type Players = Record<string, number>;
+/** artist ID -> the genre the listener put them on. */
+export type Placings = Record<string, string>;
+
 export type TreeNode = {
   /** Stable across time ranges, so a node keeps its identity and glides. */
   id: string;
@@ -44,6 +62,14 @@ export type TreeNode = {
   artist?: Artist & { rank: number };
   /** An artist's other genres that are also in the tree. */
   also: string[];
+  /** A genre few artists anywhere play. */
+  rare?: boolean;
+  /** How many artists on Wikidata play this genre or a kind of it. */
+  players?: number;
+  /** A genre with a single artist in this library. That artist circles it like a moon, and has it too. */
+  solo?: boolean;
+  /** An artist whose genres are still being looked up: it drifts on the belt outside the tree. */
+  drifting?: boolean;
 };
 
 export type GenreTree = { root: string; nodes: Map<string, TreeNode> };

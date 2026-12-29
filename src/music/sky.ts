@@ -30,6 +30,35 @@ const FAR = Array.from({ length: 200 }, (_, i) => ({ x: rand(i, 0, 1), y: rand(i
 let near: Path2D | null = null;
 let plain: Path2D | null = null;
 
+const EVERY = 7;
+const CROSSING = 1.1;
+/** One crosses the sky every few seconds, on a path picked from the time alone, its tail in a genre's colour. */
+function shootingStar(ctx: CanvasRenderingContext2D, width: number, height: number, dpr: number, clock: number, colors: string[]) {
+  const n = Math.floor(clock / EVERY);
+  const t = (clock - n * EVERY - rand(n, 1, 8) * (EVERY - CROSSING)) / CROSSING;
+  if (t < 0 || t > 1) return;
+  const angle = 0.35 + rand(n, 2, 8) * 0.5;
+  const way = rand(n, 3, 8) < 0.5 ? 1 : -1;
+  const go = Math.hypot(width, height) * 0.55;
+  const x = width * (0.2 + rand(n, 4, 8) * 0.6) + way * Math.cos(angle) * go * (t - 0.5);
+  const y = height * (0.1 + rand(n, 5, 8) * 0.5) + Math.sin(angle) * go * (t - 0.5);
+  const size = 7 * Math.sin(Math.PI * t) ** 0.5;
+  const tail = go * 0.3 * Math.sin(Math.PI * t);
+  ctx.setTransform(dpr, 0, 0, dpr, x * dpr, y * dpr);
+  ctx.rotate(way > 0 ? angle : Math.PI - angle);
+  ctx.beginPath();
+  ctx.moveTo(-tail, 0);
+  ctx.lineTo(0, -size * 0.5);
+  ctx.lineTo(0, size * 0.5);
+  ctx.closePath();
+  ctx.fillStyle = colors[1 + Math.floor(rand(n, 6, 8) * (colors.length - 1))];
+  ctx.fill();
+  ctx.scale(size, size);
+  ctx.rotate(t * 5);
+  ctx.fillStyle = colors[0];
+  ctx.fill(near!, "evenodd");
+}
+
 /** `colors[0]` is the common star, the rest are rare. `far` paints the dots. */
 export function paintSky(ctx: CanvasRenderingContext2D, { camera, width, height }: StageFrame, clock: number, far: string, colors: string[]) {
   near ??= heptagram();
@@ -43,6 +72,8 @@ export function paintSky(ctx: CanvasRenderingContext2D, { camera, width, height 
   ctx.fillStyle = far;
   const wrap = (v: number, size: number) => ((v % size) + size) % size;
   for (const d of FAR) ctx.fillRect(wrap(d.x * width - camera.x * k * d.z * 0.25, width), wrap(d.y * height - camera.y * k * d.z * 0.25, height), d.z * 2.4, d.z * 2.4);
+
+  if (clock > 0) shootingStar(ctx, width, height, dpr, clock, colors);
 
   // The same sky again at half the size, three times over: zooming in keeps finding new stars, and at the end they are big.
   for (let layer = 0; layer < 4; layer++) {

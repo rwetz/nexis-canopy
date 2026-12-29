@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from "vitest";
 import { layout } from "./layout";
-import { buildTree, lineage, ROOT } from "./tree";
+import { buildTree, lineage, nextDoor, ROOT } from "./tree";
 import type { Artist, Family, Taxonomy } from "./types";
 
 const look = { color: "", shape: { kind: "poly", points: 4 } } as const;
@@ -56,6 +56,34 @@ describe("buildTree", () => {
     expect(["A", "B", "C", "D", "E"].map((n) => parentLabel(t, `artist:${n}`))).toEqual(["Hip-hop", "Hip-hop", "Indie Rock", "Rock", "Contemporary R&B"]);
   });
 
+  it("gives a genre nobody listed a branch of its own, by what its name says", () => {
+    const t = build(artist("A", "Desert Rock"), artist("B", "Polka Rap"), artist("C", "gibberish"));
+    expect(["A", "B", "C"].map((n) => parentLabel(t, `artist:${n}`))).toEqual(["Desert Rock", "Polka Rap", "Elsewhere"]);
+    expect(t.nodes.get("genre:desert rock")!.family!.id).toBe("rock");
+  });
+
+  it("knows a rare genre, an only artist, and what is next door", () => {
+    const players = { shoegaze: 5, "indie rock": 400, "jazz rap": 90 };
+    const t = buildTree([artist("A", "shoegaze"), artist("B", "indie rock"), artist("C", "indie rock")], taxonomy, families, { players });
+    expect(t.nodes.get("genre:shoegaze")).toMatchObject({ rare: true, solo: true, players: 5 });
+    expect(t.nodes.get("artist:A")!.solo).toBe(true);
+    expect(t.nodes.get("genre:indie rock")).toMatchObject({ rare: false, players: 400 });
+    expect(t.nodes.get("genre:indie rock")!.solo).toBeUndefined();
+    // someone who plays it too, but hangs elsewhere, still means it is not a genre of one
+    const two = buildTree([artist("A", "shoegaze"), artist("B", "indie rock", "shoegaze"), artist("C", "indie rock")], taxonomy, families, { players });
+    expect(two.nodes.get("genre:shoegaze")!.solo).toBeUndefined();
+    expect(nextDoor(build(artist("A", "shoegaze")), taxonomy, players, "shoegaze")).toEqual(["indie rock"]);
+  });
+
+  it("lets the listener have the last word, and keeps artists still being looked up off the branches", () => {
+    const a = artist("A", "shoegaze");
+    const t = buildTree([a, { ...artist("B"), looking: true }, { ...artist("C"), looking: true }], taxonomy, families, { placings: { A: "jazz", C: "hip-hop" } });
+    expect(parentLabel(t, "artist:A")).toBe("Jazz");
+    expect(t.nodes.get("artist:B")).toMatchObject({ drifting: true, parent: ROOT });
+    expect(parentLabel(t, "artist:C")).toBe("Hip-hop");
+    expect(t.nodes.has("family:other")).toBe(false);
+  });
+
   it("shares add up, and lineage goes both ways", () => {
     const t = build(artist("A", "shoegaze"), artist("B", "indie rock"), artist("C", "jazz"));
     const top = t.nodes.get(ROOT)!.children.reduce((s, id) => s + t.nodes.get(id)!.share, 0);
@@ -67,7 +95,8 @@ describe("buildTree", () => {
 describe("layout", () => {
   it("never overlaps nodes on the same ring, even in a big library", () => {
     const genres = [...Object.keys(taxonomy), "rock music", "jazz"];
-    const t = build(...Array.from({ length: 150 }, (_, i) => artist(`A${i}`, genres[i % genres.length])));
+    const many = Array.from({ length: 150 }, (_, i) => ({ ...artist(`A${i}`, ...(i % 6 === 5 ? [] : [i === 0 ? "surf rock" : genres[i % genres.length]])), looking: i % 6 === 5 }));
+    const t = build(...many);
     const placed = layout(t);
     const all = [...t.nodes.values()];
     for (const a of all)

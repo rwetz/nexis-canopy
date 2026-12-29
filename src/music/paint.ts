@@ -16,20 +16,22 @@ import type { StageFrame } from "@nexis/design";
 import type { Body, Motion } from "./motion";
 import { WAVE_LIFE } from "./motion";
 import { css, heptagram, light, mix, outline, toRgb } from "./shapes";
-import { paintSky } from "./sky";
+import { orbitOf } from "./layout";
+import { type Ground, paintWorld, type WorldId } from "../worlds/worlds";
 import type { Family, GenreTree, TreeNode } from "./types";
 
-export type Theme = { dark: boolean; background: string; text: string };
+export type Theme = { dark: boolean; background: string; text: string; world: WorldId; inks: string[] };
+/** What Spotify says is happening: who plays now, and the last plays as a path, oldest first. */
+export type Live = { now: string | null; trail: string[] };
 export type Focus = { id: string; lit: Set<string>; also: string[] } | null;
 
 type Tone = "main" | "soft" | "branch" | "ink";
 export type Palette = {
   background: string;
   text: string;
-  far: string;
+  ground: Ground;
   orbit: string;
-  stars: string[];
-  tones: Map<string, Record<Tone, string> & { dim: string }>;
+  tones: Map<string, Record<Tone, string> & { dim: string; glint: string }>;
   shapes: Map<string, Path2D>;
   you: Path2D;
 };
@@ -51,15 +53,21 @@ export function makePalette(families: readonly Family[], theme: Theme): Palette 
       branch: css(mix(main, back, 0.22)),
       dim: css(mix(main, back, 0.84)),
       ink: css(mix(main, black, 0.78)),
+      glint: css(mix(main, white, 0.75)),
     });
   }
   const colour = (id: string) => css(mix(back, toRgb(families.find((f) => f.id === id)!.color), 0.75));
   return {
     background: css(back),
     text: css(text),
-    far: css(mix(back, text, 0.28)),
+    ground: {
+      world: theme.world,
+      ground: css(back),
+      inks: theme.inks,
+      far: css(mix(back, text, 0.28)),
+      stars: [css(mix(back, text, 0.62)), colour("jazz"), colour("electronic"), colour("metal"), colour("soul")],
+    },
     orbit: css(mix(back, text, 0.09)),
-    stars: [css(mix(back, text, 0.62)), colour("jazz"), colour("electronic"), colour("metal"), colour("soul")],
     tones,
     shapes: new Map(families.map((f) => [f.id, outline(f.shape)])),
     you: heptagram(),
@@ -71,7 +79,18 @@ const LABEL_FROM = { you: 0, family: 0, genre: 9, artist: 13 };
 const LABEL_SIZE = { you: 14, family: 16, genre: 12.5, artist: 11.5 };
 const TAU = Math.PI * 2;
 
-export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, tree: GenreTree, motion: Motion, rings: readonly number[], focus: Focus, p: Palette) {
+export type Scene = {
+  tree: GenreTree;
+  motion: Motion;
+  rings: readonly number[];
+  focus: Focus;
+  palette: Palette;
+  live: Live;
+  /** The world being left, while the new one opens over it. `t` runs 0 to 1. */
+  leaving: { ground: Ground; t: number } | null;
+};
+
+export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, { tree, motion, rings, focus, palette: p, live, leaving }: Scene) {
   const { camera, width, height, fontFamily } = frame;
   const { bodies, clock } = motion;
   const k = camera.k;
@@ -83,7 +102,20 @@ export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, tree: Ge
   const lit = (id: string) => !focus || focus.lit.has(id) || focus.also.includes(id);
   const tone = (n: TreeNode) => p.tones.get(n.family?.id ?? "other")!;
 
-  paintSky(ctx, frame, clock, p.far, p.stars);
+  if (leaving) {
+    paintWorld(ctx, frame, clock, leaving.ground);
+    ctx.save();
+    ctx.beginPath();
+    const reach = Math.hypot(Math.abs(camera.x) + width / k, Math.abs(camera.y) + height / k);
+    ctx.arc(0, 0, reach * leaving.t ** 2, 0, TAU);
+    ctx.clip();
+    paintWorld(ctx, frame, clock, p.ground);
+    ctx.restore();
+  } else paintWorld(ctx, frame, clock, p.ground);
+
+  // the way from you to whoever is playing now
+  const playing = new Set<string>();
+  for (let n = live.now ? tree.nodes.get(live.now) : undefined; n?.parent; n = tree.nodes.get(n.parent)) playing.add(n.id);
 
   // orbits: one per level, dashes creeping round, alternate ways
   ctx.strokeStyle = p.orbit;
@@ -101,7 +133,7 @@ export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, tree: Ge
   // branches: solid ribbons, wide where they leave the parent
   for (const pass of [false, true]) {
     for (const n of tree.nodes.values()) {
-      if (!n.parent || lit(n.id) !== pass) continue;
+      if (!n.parent || n.drifting || (n.solo && n.kind === "artist") || lit(n.id) !== pass) continue;
       const a = bodies.get(n.parent)!;
       const b = bodies.get(n.id)!;
       if (Math.max(a.x, b.x) < left || Math.min(a.x, b.x) > right || Math.max(a.y, b.y) < top || Math.min(a.y, b.y) > bottom) continue;
@@ -112,11 +144,12 @@ export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, tree: Ge
       ctx.fillStyle = pass ? (focus ? tone(n).main : tone(n).branch) : tone(n).dim;
       ctx.fill();
       // beats travelling outward: always on the trunks, everywhere on a lit branch
-      if (pass && !frame.reducedMotion && n.kind !== "artist" && (n.kind === "family" || focus)) {
+      if (pass && !frame.reducedMotion && (playing.has(n.id) || (n.kind !== "artist" && (n.kind === "family" || focus)))) {
         const size = Math.max(wide * 0.34, 2 / k);
         const seed = n.share * 97;
-        for (let i = 0; i < 2; i++) {
-          const t = (clock * 0.32 + seed + i / 2) % 1;
+        const [many, pace] = playing.has(n.id) ? [4, 0.7] : [2, 0.32];
+        for (let i = 0; i < many; i++) {
+          const t = (clock * pace + seed + i / many) % 1;
           const at = along(a, c, b, t);
           ctx.beginPath();
           ctx.arc(at.x, at.y, size * Math.sin(Math.PI * t), 0, TAU);
@@ -148,6 +181,8 @@ export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, tree: Ge
     }
   }
 
+  if (live.trail.length > 1) trail(ctx, k, clock, live.trail.map((id) => bodies.get(id)).filter((b) => !!b), p, frame.reducedMotion);
+
   for (const w of motion.waves) {
     const n = tree.nodes.get(w.id);
     if (!n) continue;
@@ -170,6 +205,19 @@ export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, tree: Ge
     ctx.fill(path, rule);
     ctx.restore();
   };
+  if (motion.drop) {
+    const b = bodies.get(motion.drop);
+    if (b) {
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, b.r * 1.35 + 12 / k, 0, TAU);
+      ctx.setLineDash([10 / k, 7 / k]);
+      ctx.lineDashOffset = (-clock * 40) / k;
+      ctx.lineWidth = 3 / k;
+      ctx.strokeStyle = p.text;
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }
   // back to front: small things under big ones
   for (const kind of ["artist", "genre", "family", "you"] as const) {
     for (const n of tree.nodes.values()) {
@@ -180,6 +228,51 @@ export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, tree: Ge
       visible.push({ n, b, r });
       const on = lit(n.id);
       const c = tone(n);
+      if (n.solo && kind === "artist") {
+        const mid = bodies.get(n.parent!)!;
+        const far = orbitOf(mid.r, b.r);
+        ctx.beginPath();
+        ctx.arc(mid.x, mid.y, far, 0, TAU);
+        ctx.strokeStyle = on ? c.branch : c.dim;
+        ctx.lineWidth = Math.max(2, 1.2 / k);
+        ctx.stroke();
+        // the moon's tail
+        const a = Math.atan2(b.y - mid.y, b.x - mid.x);
+        for (let i = 0; i < 6; i++) {
+          ctx.beginPath();
+          ctx.arc(mid.x, mid.y, far, a - (i + 1) * 0.17, a - i * 0.17 + 0.01);
+          ctx.strokeStyle = on ? c.soft : c.dim;
+          ctx.lineWidth = Math.max(9 - i * 1.5, 1.2 / k);
+          ctx.stroke();
+        }
+      }
+      if (n.rare && n.solo && on && !frame.reducedMotion) {
+        // nobody else here, and hardly anybody anywhere: it calls out
+        const t = ((clock + n.share * 50) % 3.6) / 1.6;
+        if (t < 1) {
+          const out = r + (1 - (1 - t) ** 3) * 130;
+          ctx.beginPath();
+          for (let i = 0; i < 6; i++) ctx.lineTo(b.x + Math.cos((i / 6) * TAU + t) * out, b.y + Math.sin((i / 6) * TAU + t) * out);
+          ctx.closePath();
+          ctx.strokeStyle = c.main;
+          ctx.lineWidth = 8 * (1 - t) ** 1.4;
+          ctx.stroke();
+        }
+      }
+      if (n.id === live.now) equalizer(ctx, b, r, clock, c.main, p.background, frame.reducedMotion);
+      if (n.rare) {
+        if (n.id === focus?.id) stamp(GEM, b, r * 1.12 + 6 / k, clock * 0.12 + n.share * 40 + TAU / 4, p.text);
+        gem(ctx, b, r * 1.12, clock * 0.12 + n.share * 40, on ? [c.main, c.soft, c.branch, c.soft, c.main, c.branch] : Array(6).fill(c.dim), on ? c.glint : c.dim, on ? c.main : c.dim, p.background, clock + n.share * 90);
+        continue;
+      }
+      if (n.drifting) {
+        // an unopened seed: only its outline, until its genre is known
+        const turn = clock * 0.4 + n.artist!.rank;
+        stamp(p.shapes.get("other")!, b, Math.max(r, 5 / k), turn, c.soft);
+        stamp(p.shapes.get("other")!, b, Math.max(r, 5 / k) * 0.66, turn, p.background);
+        stamp(p.shapes.get("other")!, b, Math.max(r, 5 / k) * 0.3 * (1 + 0.5 * Math.sin(clock * 3 + n.artist!.rank)), turn, c.soft);
+        continue;
+      }
       if (kind === "you") {
         ctx.beginPath(); // clears the branch ends out of the middle
         ctx.arc(b.x, b.y, r * 1.12, 0, TAU);
@@ -222,16 +315,19 @@ export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, tree: Ge
   ctx.lineJoin = "round";
   for (const { n, b, r } of visible) {
     const chosen = n.id === focus?.id;
-    if (!chosen && (b.r * k < LABEL_FROM[n.kind] || !lit(n.id))) continue;
+    if (!chosen && (b.r * k < (n.solo && n.kind === "genre" ? 5 : LABEL_FROM[n.kind]) || !lit(n.id))) continue;
     const size = LABEL_SIZE[n.kind] / k;
     ctx.font = `${n.kind === "artist" ? 500 : n.kind === "family" ? 700 : 600} ${size}px ${fontFamily}`;
     const w = ctx.measureText(n.label).width / 2 + 4 / k;
     const h = size * 1.25;
     const gap = 5 / k;
+    // a name stays clear of what circles its node
+    const moon = n.solo && n.kind === "genre" ? bodies.get(n.children[0]) : undefined;
+    const edge = moon ? orbitOf(b.r, moon.r) + moon.r * 0.6 : n.id === live.now ? r * 2.8 : n.rare ? r * 1.5 : r;
     // The least crowded that is free; the first wins a tie. Beside a node reads as the neighbour's name, so only families go there.
     const spots: [number, number][] = [
-      [b.x, b.y + r + gap],
-      [b.x, b.y - r - gap - h],
+      [b.x, b.y + edge + gap],
+      [b.x, b.y - edge - gap - h],
     ];
     if (n.kind === "family") spots.push([b.x + r + gap + w, b.y - h / 2], [b.x - r - gap - w, b.y - h / 2]);
     const boxAt = ([x, y]: [number, number]): Box => [x - w, y, x + w, y + h];
@@ -245,7 +341,9 @@ export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, tree: Ge
       const crowd = open.length > 1 ? clutter(boxAt(s)) : 0;
       if (crowd < least) [free, least] = [s, crowd];
     }
-    const spot = free ?? (chosen || n.kind === "family" ? spots[0] : null);
+    // the big names always show: with no free place, on the one that covers other names least
+    const covered = (s: [number, number]) => taken.reduce((sum, t) => sum + shared(boxAt(s), t), 0);
+    const spot = free ?? (chosen || n.kind === "family" ? spots.reduce((a, s) => (covered(s) < covered(a) ? s : a)) : null);
     if (!spot) continue;
     taken.push(boxAt(spot));
     ctx.strokeStyle = p.background;
@@ -257,6 +355,121 @@ export function paint(ctx: CanvasRenderingContext2D, frame: StageFrame, tree: Ge
 }
 
 type Pt = { x: number; y: number };
+
+const GEM = outline({ kind: "poly", points: 6 });
+/** A cut stone in flat facets. One after another catches the light. */
+function gem(ctx: CanvasRenderingContext2D, b: Body, r: number, angle: number, faces: string[], glint: string, shard: string, gap: string, clock: number) {
+  ctx.save();
+  ctx.translate(b.x, b.y);
+  ctx.rotate(angle);
+  const at = (i: number, d: number): [number, number] => [Math.cos((i / 6) * TAU) * d, Math.sin((i / 6) * TAU) * d];
+  const lit = Math.floor(clock * 2.2) % 13;
+  for (let i = 0; i < 6; i++) {
+    ctx.beginPath();
+    ctx.moveTo(...at(i, r));
+    ctx.lineTo(...at(i + 1, r));
+    ctx.lineTo(...at(i + 1.5, r * 0.5));
+    ctx.lineTo(...at(i + 0.5, r * 0.5));
+    ctx.closePath();
+    ctx.fillStyle = i === lit ? glint : faces[i];
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(...at(i + 1, r));
+    ctx.lineTo(...at(i + 1.5, r * 0.5));
+    ctx.lineTo(...at(i + 0.5, r * 0.5));
+    ctx.closePath();
+    ctx.fillStyle = i === (lit + 3) % 13 ? glint : faces[(i + 1) % 6];
+    ctx.fill();
+  }
+  ctx.beginPath();
+  for (let i = 0; i < 6; i++) ctx.lineTo(...at(i + 0.5, r * 0.5));
+  ctx.closePath();
+  ctx.fillStyle = lit === 7 ? glint : faces[1];
+  ctx.fill();
+  // three shards keep it company, on the far side of a clear gap
+  ctx.rotate(clock * 0.5 - angle);
+  for (let i = 0; i < 3; i++) {
+    ctx.rotate(TAU / 3);
+    const s = r * (0.13 + 0.05 * Math.sin(clock * 2 + i * 2));
+    const d = r * 1.38;
+    ctx.beginPath();
+    ctx.moveTo(d - s * 1.7, 0);
+    ctx.lineTo(d, -s);
+    ctx.lineTo(d + s * 1.7, 0);
+    ctx.lineTo(d, s);
+    ctx.closePath();
+    ctx.strokeStyle = gap;
+    ctx.lineWidth = r * 0.1;
+    ctx.stroke();
+    ctx.fillStyle = shard;
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+/** Bars around whoever is playing. Made up from the clock: Spotify does not say how a song sounds. */
+function equalizer(ctx: CanvasRenderingContext2D, b: Body, r: number, clock: number, color: string, gap: string, still: boolean) {
+  const n = 20;
+  ctx.save();
+  ctx.translate(b.x, b.y);
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 2.9, 0, TAU);
+  ctx.fillStyle = gap;
+  ctx.fill();
+  ctx.strokeStyle = color;
+  ctx.lineCap = "round";
+  ctx.lineWidth = r * 0.2;
+  ctx.beginPath();
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * TAU;
+    const loud = still ? 0.5 : 0.5 + 0.3 * Math.sin(clock * 7 + i * 1.9) + 0.2 * Math.sin(clock * 11.3 + i * 4.1);
+    ctx.moveTo(Math.cos(a) * r * 1.45, Math.sin(a) * r * 1.45);
+    ctx.lineTo(Math.cos(a) * r * (1.5 + loud * 1.1), Math.sin(a) * r * (1.5 + loud * 1.1));
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** The last plays joined up, with a star running along them from the oldest to the newest. */
+function trail(ctx: CanvasRenderingContext2D, k: number, clock: number, at: Pt[], p: Palette, still: boolean) {
+  if (at.length < 2) return;
+  const ctrl = (a: Pt, b: Pt): Pt => ({ x: ((a.x + b.x) / 2) * 0.6, y: ((a.y + b.y) / 2) * 0.6 });
+  ctx.beginPath();
+  ctx.moveTo(at[0].x, at[0].y);
+  for (let i = 1; i < at.length; i++) {
+    const c = ctrl(at[i - 1], at[i]);
+    ctx.quadraticCurveTo(c.x, c.y, at[i].x, at[i].y);
+  }
+  ctx.strokeStyle = p.text;
+  ctx.lineWidth = Math.max(2.5, 1.5 / k);
+  ctx.setLineDash([2 / k, 7 / k]);
+  ctx.lineCap = "round";
+  ctx.lineDashOffset = (-clock * 10) / k;
+  ctx.stroke();
+  ctx.setLineDash([]);
+  if (still) return;
+  const legs = at.length - 1;
+  const run = (clock * 0.9) % (legs + 1.5); // rests at the newest before starting again
+  for (let i = 0; i < 9; i++) {
+    const u = Math.min(legs, Math.max(0, run - i * 0.035));
+    const leg = Math.min(legs - 1, Math.floor(u));
+    const q = along(at[leg], ctrl(at[leg], at[leg + 1]), at[leg + 1], u - leg);
+    const size = Math.max(11, 7 / k) * (1 - i / 9);
+    ctx.save();
+    ctx.translate(q.x, q.y);
+    ctx.scale(size, size);
+    ctx.fillStyle = p.text;
+    if (i) {
+      ctx.beginPath();
+      ctx.arc(0, 0, 0.7, 0, TAU);
+      ctx.fill();
+    } else {
+      ctx.rotate(clock * 3);
+      ctx.fill(p.you, "evenodd");
+    }
+    ctx.restore();
+  }
+}
 
 /** The control point of a branch: it leaves the parent heading outward. */
 function bend(a: Pt, b: Pt, trunk: boolean): Pt {
@@ -290,6 +503,8 @@ function ribbon(ctx: CanvasRenderingContext2D, a: Pt, c: Pt, b: Pt, w0: number, 
 
 type Box = [left: number, top: number, right: number, bottom: number];
 const overlaps = (a: Box, b: Box) => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
+
+const shared = (a: Box, b: Box) => Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])) * Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
 
 const initials = (name: string) =>
   name

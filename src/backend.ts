@@ -58,6 +58,11 @@ export async function loadLibrary(range: Source | "saved" | "forgotten"): Promis
 /** Look up a few more genres. Call again until `waiting` is 0. */
 export const moreGenres = (range: string) => call<{ genres: Record<string, Genres>; waiting: number }>("more_genres", { range });
 
+/** Whether there is a Genius token. The token itself never comes back to the window. */
+export const hasGenius = () => call<boolean>("has_genius", undefined, false);
+/** Tries the token before keeping it. `null` forgets it. */
+export const setGenius = (token: string | null) => call<void>("set_genius", { token });
+
 /** The songs played most in a time range. The sample has none. */
 export const loadTracks = (range: TimeRange) => call<Track[]>("load_tracks", { range }, []);
 export const nowPlaying = () => call<Playing | null>("now_playing", undefined, null);

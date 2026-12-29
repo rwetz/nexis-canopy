@@ -14,7 +14,7 @@ use super::*;
 const CLIENT: &str = "0123456789abcdef0123456789abcdef";
 
 #[derive(Clone, Default)]
-struct Memory(Arc<Mutex<Option<Vec<u8>>>>, Arc<Mutex<Option<String>>>);
+struct Memory(Arc<Mutex<Option<Vec<u8>>>>, Arc<Mutex<Option<String>>>, Arc<Mutex<Option<String>>>);
 
 impl Vault for Memory {
     fn load(&self) -> Result<Option<Vec<u8>>, String> {
@@ -33,6 +33,13 @@ impl Vault for Memory {
     }
     fn keep_client(&self, id: &str) {
         *lock(&self.1) = Some(id.into());
+    }
+    fn genius(&self) -> Option<String> {
+        lock(&self.2).clone()
+    }
+    fn keep_genius(&self, token: Option<&str>) -> Result<(), String> {
+        *lock(&self.2) = token.map(String::from);
+        Ok(())
     }
 }
 
@@ -81,6 +88,7 @@ fn app(base: &str, vault: &Memory, file: Option<PathBuf>) -> Spotify {
         musicbrainz: format!("{base}/mb"),
         listenbrainz: format!("{base}/lb"),
         wikipedia: format!("{base}/wiki"),
+        genius: format!("{base}/genius"),
         musicbrainz_pace: Duration::ZERO,
     };
     Spotify::new(hosts, Box::new(vault.clone()), file)
@@ -187,7 +195,7 @@ fn signs_in_fills_the_tree_and_forgets_it_all() {
     assert_eq!(again.connection().unwrap(), connected());
     let all: Vec<String> = ["a1", "a2", "a3", "a4"].map(String::from).into();
     let who: Vec<Who> = all.iter().map(|id| Who { id: id.clone(), name: "x".into() }).collect();
-    again.genres.step(&again.http, &again.hosts, &who, &|_| vec![], &|| true).unwrap();
+    again.genres.step(&again.http, &again.hosts, &who, &|_| vec![], None, &|| true).unwrap();
     assert_eq!((again.genres.waiting(&all), asked()), (0, before));
 
     s.disconnect().unwrap();
@@ -195,6 +203,46 @@ fn signs_in_fills_the_tree_and_forgets_it_all() {
     assert_eq!(s.connection().unwrap(), Connection::None { client_id: Some(CLIENT.into()) });
     assert!(vault.load().unwrap().is_none() && !file.exists());
     let _ = std::fs::remove_dir(file.parent().unwrap());
+}
+
+#[test]
+fn asks_genius_about_whoever_nobody_else_knows() {
+    let (base, log) = serve(|r| match r {
+        _ if r.contains("/genius/") && !r.contains("Bearer right") => (401, "", "{}".into()),
+        _ if r.contains("/genius/search") => {
+            let hit = |id: u8, name: &str| format!(r#"{{"result":{{"primary_artist":{{"id":{id},"name":"{name}"}}}}}}"#);
+            ok(&format!(r#"{{"response":{{"hits":[{},{},{},{},{}]}}}}"#, hit(1, "Rapper"), hit(2, "Maker"), hit(3, "Twin"), hit(4, "Twin"), hit(1, "rapper")))
+        }
+        _ if r.contains("/genius/artists/1?") => ok(r#"{"response":{"artist":{"description":{"plain":"A plugg rapper from Atlanta."}}}}"#),
+        _ if r.contains("/genius/artists/2/songs") => {
+            let song = r#"{"primary_artist":{"id":9,"name":"Star"},"featured_artists":[]}"#;
+            ok(&format!(r#"{{"response":{{"songs":[{song},{song},{song},{song}]}}}}"#))
+        }
+        _ if r.contains("/genius/artists/2?") => ok(r#"{"response":{"artist":{"description":{"plain":"?"}}}}"#),
+        _ if r.contains("/mb/artist?query=artist%3A%22Star%22") => ok(r#"{"artists":[{"id":"mb9","name":"Star"}]}"#),
+        _ if r.contains("/mb/artist?query=arid") => ok(r#"{"artists":[{"id":"mb9","tags":[{"name":"trap","count":3}]}]}"#),
+        _ if r.contains("/sparql") => ok(r#"{"results":{"bindings":[]}}"#),
+        _ => (404, "", "{}".into()),
+    });
+    let vault = saved("refresh0");
+    let s = app(&base, &vault, None);
+    let who: Vec<Who> = [("a1", "Rapper"), ("a2", "Maker"), ("a3", "Twin")].map(|(id, name)| Who { id: id.into(), name: name.into() }).into();
+    let ids: Vec<String> = who.iter().map(|w| w.id.clone()).collect();
+    let run = || {
+        while s.genres.waiting(&ids) > 0 {
+            s.genres.step(&s.http, &s.hosts, &who, &|_| vec![], vault.genius().as_deref(), &|| true).unwrap();
+        }
+    };
+    run();
+    assert!(!lock(&log).iter().any(|r| r.contains("/genius/")), "never without a token");
+    assert!(s.set_genius(Some("wrong")).is_err() && !s.has_genius());
+    s.set_genius(Some(" right ")).unwrap();
+    run();
+    assert_eq!(s.genres.of("a1").near, [vec!["plugg music".to_string()]]);
+    assert_eq!(s.genres.of("a2").near, [vec!["hip-hop production".to_string()]]);
+    assert!(s.genres.of("a3").near.is_empty(), "two artists of one name");
+    s.set_genius(None).unwrap();
+    assert!(!s.has_genius());
 }
 
 #[test]

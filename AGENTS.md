@@ -61,6 +61,8 @@ and backend APIs only behind `IN_TAURI` (use `src/backend.ts`).
 - `src/AppLogo.tsx`: the shared Nexis heptagram in chrome.
 - `src-tauri/src/spotify.rs`, `genres.rs`: sign-in, tokens, top artists, genre
   lookup; `player.rs`, `shelf.rs`: playback, and what the listener keeps. No Tauri types; `spotify_test.rs` runs them against a fake server.
+- `src-tauri/src/genius.rs`: the last source, with the listener's own token. Never scrape it
+  and never bring its real answers into an agent session (its terms).
 - `src-tauri/src/sound.rs`: loudness of the default speakers in eight bands (Windows).
 - `src-tauri/src/commands.rs`: Rust commands. A new one is three edits: the
   fn with `#[tauri::command]`, its name in `generate_handler![…]` in

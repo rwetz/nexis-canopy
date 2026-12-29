@@ -27,9 +27,10 @@ import {
   toast,
   useLoad,
 } from "@nexis/design";
-import { type Action, cancelConnect, connect, connection, control, disconnect, lastPlayed, moreGenres, nowPlaying, openPage, profile, type Profile } from "./backend";
+import { type Action, cancelConnect, connect, connection, control, disconnect, hasGenius, lastPlayed, moreGenres, nowPlaying, openPage, profile, type Profile, setGenius } from "./backend";
 import type { Genres, Library, Playing, Track } from "./music/types";
 
+const GENIUS = "https://genius.com/api-clients";
 const DASHBOARD = "https://developer.spotify.com/dashboard";
 /** Spotify wants a port here but accepts any port at sign-in, so this one is only an example that passes its form. */
 const REDIRECT = "http://127.0.0.1:8000/callback";
@@ -431,6 +432,76 @@ export function SpotifySettings({ spotify }: { spotify: Spotify }) {
           </Button>
         </SettingRow>
       )}
+    </SettingsGroup>
+  );
+}
+
+/** The one source that needs a token of the listener's own. */
+export function GeniusSettings({ spotify }: { spotify: Spotify }) {
+  const { state, reload } = useLoad(hasGenius, []);
+  const [token, setToken] = React.useState("");
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+  const on = state.status === "ready" && state.data;
+
+  const save = async (next: string | null) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await setGenius(next);
+      setToken("");
+      reload();
+      if (next) {
+        spotify.changed();
+        toast.success("Genius connected", { description: "Canopy now asks it about the artists nobody else knows." });
+      } else toast.success("Genius token removed");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+    setBusy(false);
+  };
+
+  return (
+    <SettingsGroup title="Genius">
+      <SettingRow
+        label="Small artists"
+        description={
+          on
+            ? "Genius is asked about artists no other source knows. It gets their names, never your account."
+            : "Genius knows small artists that other sources miss. It needs a free token of your own: create an API client there (any name and website address will do), then press Generate Access Token."
+        }
+        align="stretch"
+        className="grid-cols-1"
+      >
+        {on ? (
+          <div className="flex flex-col items-start gap-inline">
+            <Button variant="secondary" size="sm" disabled={busy} onClick={() => void save(null)}>
+              Remove token
+            </Button>
+            {error && <p className="text-ui text-destructive">{error}</p>}
+          </div>
+        ) : (
+          <form
+            className="flex flex-col gap-row"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (token.trim() && !busy) void save(token.trim());
+            }}
+          >
+            <Field label="Client access token" hint="Kept in your system's keychain." error={error ?? (state.status === "error" ? state.error.message : null)}>
+              <Input type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" spellCheck={false} className="font-mono" />
+            </Field>
+            <div className="flex flex-wrap gap-inline">
+              <Button type="submit" variant="brand" size="sm" disabled={!token.trim() || busy}>
+                {busy ? "Checking" : "Save"}
+              </Button>
+              <Button type="button" variant="secondary" size="sm" onClick={() => void openPage(GENIUS)}>
+                Get a token
+              </Button>
+            </div>
+          </form>
+        )}
+      </SettingRow>
     </SettingsGroup>
   );
 }

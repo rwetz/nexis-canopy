@@ -63,6 +63,10 @@ Wikidata, MusicBrainz and ListenBrainz, which see artist IDs, and for small arti
 their name, but never your account. Disconnect deletes
 everything but the client ID, so you never have to paste it again.
 
+For small artists nobody has tagged, you can also add a free
+[Genius](https://genius.com/api-clients) access token in Settings. It is optional
+and for personal use only.
+
 ## Development
 
 | Command | |

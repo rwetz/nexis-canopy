@@ -70,6 +70,16 @@ pub async fn more_genres(spotify: App<'_>, range: String) -> Result<GenreStep, S
 }
 
 #[tauri::command]
+pub async fn has_genius(spotify: App<'_>) -> Result<bool, String> {
+    work(spotify, |s| Ok(s.has_genius())).await
+}
+
+#[tauri::command]
+pub async fn set_genius(spotify: App<'_>, token: Option<String>) -> Result<(), String> {
+    work(spotify, move |s| s.set_genius(token.as_deref())).await
+}
+
+#[tauri::command]
 pub async fn load_tracks(spotify: App<'_>, range: String) -> Result<Vec<Track>, String> {
     work(spotify, move |s| s.tracks(&range)).await
 }

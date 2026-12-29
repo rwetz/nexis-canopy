@@ -77,7 +77,7 @@ import { CARD, type Corner, CORNERS, DOCK, type Dock } from "./dock";
 import { PlaylistDialog } from "./Playlist";
 import { FilmBar, useFilm } from "./Seasons";
 import { isRange, loadAlbums, loadGenres, loadLibrary, loadPicture, loadTracks, markWelcomeSeen, openPage, readAmbient, readDock, readPlacings, readWorld, saveAmbient, saveDock, savePlacings, saveWorld, type Source, welcomeSeen } from "./backend";
-import { ConnectDialog, type Spotify, SpotifySettings, useGenreFill, useLive, useProfile, useSpotify } from "./Spotify";
+import { ConnectDialog, GeniusSettings, type Spotify, SpotifySettings, useGenreFill, useLive, useProfile, useSpotify } from "./Spotify";
 import { Details, Finds, finds, type Knowledge, schemeOf, WorldPicker } from "./Panels";
 import { type Layer, LAYERS, LayersButton, PlaylistPicker, playlistSource, Strip, useLayers } from "./Layers";
 import { Covers } from "./music/covers";
@@ -859,6 +859,7 @@ function SettingsSheet({
         </SheetHeader>
         <div className="px-gutter pb-section">
           <SpotifySettings spotify={spotify} />
+          <GeniusSettings spotify={spotify} />
           <SettingsGroup title="Appearance">
             <SettingRow label="Mode" align="stretch" className="grid-cols-1">
               <Segmented

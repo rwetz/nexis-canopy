@@ -94,6 +94,14 @@ instead of hanging on Elsewhere.
    Artists stand in three rows so names have room.
 6. **Tidy:** a genre that only leads to one other genre is skipped.
 
+| Genius | Still nothing more than "rapper" | Only with the listener's own token. The genre words in its description of them, else who they share songs with, or that they produce. |
+
+**Genius** (docs and terms read 2026-12-29): personal, non-commercial use of the API
+only; no scraping, no collecting, no use on AI platforms. So: official API, a few
+requests for one artist at a time, only the genre words are kept, and its real answers
+never go into an agent session. The API has no genre field. A commercial Canopy would
+need Genius's written consent.
+
 **Elsewhere** is only for artists nobody has written anything about, and whose
 company is unknown too. Of 20 very small artists tried on 2026-12-28, 17 found a genre.
 
@@ -213,6 +221,7 @@ play counts, and any AI model reading Spotify data (the policy forbids it).
 | `load_tracks` | `range` | up to 50 top tracks, in memory only |
 | `now_playing` | | what is playing (track, episode, advert or own file), if it is on, and how long is left; or nothing |
 | `profile` | | display name and picture |
+| `has_genius`, `set_genius` | ; `token` or nothing | whether there is a token; try and keep one in the keychain, or forget it |
 | `create_playlist` | `name`, `tracks`, `cover` (base64 JPEG or nothing) | makes a private playlist, returns its address and whether the cover was taken |
 | `control` | `action`, `at` | play, pause, next, previous or seek |
 | `play_tracks`, `queue_tracks` | `tracks` | plays up to 100 songs now, or queues up to 20; falls back to a device where Spotify is open |

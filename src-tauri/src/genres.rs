@@ -11,7 +11,8 @@
 //! Whoever is left goes one by one: their name on MusicBrainz, the genres of
 //! their own releases, and then the company they keep: who ListenBrainz says is
 //! listened to alongside them, and who they made records with. The window turns
-//! that company into a best guess (`guess.ts`).
+//! that company into a best guess (`guess.ts`). Last, with the listener's own
+//! token, comes Genius (`genius.rs`).
 //!
 //! Answers are kept in one file for 30 days, and deleted on Disconnect.
 
@@ -24,6 +25,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::genius::Genius;
 use crate::spotify::{lock, Hosts};
 
 const KEEP: u64 = 30 * 24 * 3600;
@@ -40,6 +42,8 @@ const FROM_WIKIDATA: f64 = 0.4;
 const SPOTIFY_ID: &str = "P1902";
 const MUSICBRAINZ_ID: &str = "P434";
 const RAPPER: &str = "rapper";
+/// The tree's own name for what producers make.
+const PRODUCERS: &str = "hip-hop production";
 /// ListenBrainz's own setting: who is played in the same sitting.
 const ALIKE: &str = "session_based_days_7500_session_300_contribution_5_threshold_10_limit_100_filter_True_skip_30";
 /// MusicBrainz turns down more than half of all requests when it is busy, so
@@ -55,6 +59,8 @@ enum Next {
     Releases(String),
     /// Nothing on themselves. The ID, if MusicBrainz knows them.
     Company(Option<String>),
+    /// Still nothing that says more than "rapper".
+    Genius,
     Nothing,
 }
 
@@ -77,6 +83,13 @@ struct Page {
     at: u64,
     #[serde(default)]
     ways: u8,
+}
+
+impl Genres {
+    /// Nothing here says more than "rapper".
+    fn vague(&self) -> bool {
+        self.genres.is_empty() && self.near.iter().all(|g| g.iter().all(|g| g == "hip-hop"))
+    }
 }
 
 /// One artist to look up. Their name is only used if their ID leads nowhere.
@@ -120,6 +133,13 @@ impl GenreBook {
         ids.iter().filter(|id| !pages.get(*id).is_some_and(|p| p.next == Next::Nothing)).count()
     }
 
+    /// There is a Genius token now: ask it about everybody the others could not place.
+    pub fn retry_with_genius(&self) {
+        let pages = lock(&self.pages).clone();
+        let again = pages.into_iter().filter(|(_, p)| p.next == Next::Nothing && p.found.vague());
+        self.write(again.map(|(id, p)| (id, Page { next: Next::Genius, ..p })).collect(), &|| true);
+    }
+
     pub fn forget(&self) {
         let mut pages = lock(&self.pages);
         pages.clear();
@@ -147,7 +167,7 @@ impl GenreBook {
 
     /// One small piece of work: a batch nobody has been asked about yet, else
     /// the next question about the most played artist without genres.
-    pub fn step(&self, http: &ureq::Agent, hosts: &Hosts, all: &[Who], partners: Partners, current: Current) -> Step {
+    pub fn step(&self, http: &ureq::Agent, hosts: &Hosts, all: &[Who], partners: Partners, genius: Option<&str>, current: Current) -> Step {
         let ids: Vec<String> = all.iter().map(|w| w.id.clone()).collect();
         if ids.iter().any(|id| !lock(&self.pages).contains_key(id)) {
             return self.ask_wikidata(http, hosts, &ids, current);
@@ -181,6 +201,15 @@ impl GenreBook {
                 }
                 if found.near.len() < ENOUGH {
                     found.near.extend(self.recorded_with(http, hosts, &partners(&who.id))?);
+                }
+                if genius.is_some() && found.vague() { Next::Genius } else { Next::Nothing }
+            }
+            Next::Genius => {
+                if let Some(token) = genius {
+                    let near = self.by_genius(http, hosts, token, owner(&who.name))?;
+                    if !near.is_empty() {
+                        found.near = near;
+                    }
                 }
                 Next::Nothing
             }
@@ -253,6 +282,37 @@ impl GenreBook {
         Ok(same.next().filter(|_| same.next().is_none()).cloned())
     }
 
+    fn by_genius(&self, http: &ureq::Agent, hosts: &Hosts, token: &str, name: &str) -> Result<Vec<Vec<String>>, String> {
+        let said = Genius { http, host: &hosts.genius, token }.about(name)?;
+        let mut near = self.styles(http, hosts, &self.named(http, hosts, &said.partners)?)?;
+        if said.producer {
+            // the people they produce for say what they produce
+            let raps = |g: &String| ["hip hop", "hip-hop", "rap", "trap", "drill", "plugg"].iter().any(|w| g.contains(w));
+            near.iter_mut().filter(|list| list.iter().any(raps)).for_each(|list| *list = vec![PRODUCERS.into()]);
+            if near.is_empty() {
+                near.push(vec![PRODUCERS.into()]);
+            }
+        } else if !said.genres.is_empty() {
+            near.push(said.genres);
+        }
+        Ok(near)
+    }
+
+    /// The MusicBrainz IDs of those names that belong to one artist only.
+    fn named(&self, http: &ureq::Agent, hosts: &Hosts, names: &[String]) -> Result<Vec<String>, String> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let plain = |n: &String| format!("artist:\"{}\"", n.replace(['"', '\\'], " "));
+        let query: String = url::form_urlencoded::byte_serialize(names.iter().map(plain).collect::<Vec<_>>().join(" OR ").as_bytes()).collect();
+        let answer = self.paced(http, hosts, &format!("{}/artist?query={query}&limit=100&fmt=json", hosts.musicbrainz))?.unwrap_or(Value::Null);
+        let only = |name: &String| {
+            let mut same = answer["artists"].as_array().into_iter().flatten().filter(|a| a["name"].as_str().is_some_and(|n| n.to_lowercase() == name.to_lowercase()));
+            same.next().filter(|_| same.next().is_none()).and_then(|a| a["id"].as_str()).map(String::from)
+        };
+        Ok(names.iter().filter_map(only).collect())
+    }
+
     /// The genres of whoever is listened to alongside them.
     fn played_with(&self, http: &ureq::Agent, hosts: &Hosts, mbid: &str) -> Result<Vec<Vec<String>>, String> {
         // Only a help: without an answer the next source is asked.
@@ -260,13 +320,18 @@ impl GenreBook {
             return Ok(Vec::new());
         };
         let answer: Value = res.body_mut().read_json().unwrap_or(Value::Null);
-        let alike: Vec<&str> = answer.as_array().into_iter().flatten().filter_map(|a| a["artist_mbid"].as_str()).filter(|m| *m != mbid).take(COMPANY).collect();
-        if alike.is_empty() {
+        let alike: Vec<String> = answer.as_array().into_iter().flatten().filter_map(|a| a["artist_mbid"].as_str()).filter(|m| *m != mbid).take(COMPANY).map(String::from).collect();
+        self.styles(http, hosts, &alike)
+    }
+
+    /// The genres of each of these artists that has any.
+    fn styles(&self, http: &ureq::Agent, hosts: &Hosts, mbids: &[String]) -> Result<Vec<Vec<String>>, String> {
+        if mbids.is_empty() {
             return Ok(Vec::new());
         }
         // both know something the other does not
-        let mut known = wikidata(http, &hosts.wikidata, MUSICBRAINZ_ID, &alike)?;
-        for a in self.artists(http, hosts, &alike)? {
+        let mut known = wikidata(http, &hosts.wikidata, MUSICBRAINZ_ID, mbids)?;
+        for a in self.artists(http, hosts, &mbids.iter().map(String::as_str).collect::<Vec<_>>())? {
             known.entry(a["id"].as_str().unwrap_or_default().into()).or_default().extend(names(top_voted(&a["tags"])));
         }
         Ok(known.into_values().filter(|g| !g.is_empty()).collect())

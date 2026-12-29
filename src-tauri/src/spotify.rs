@@ -31,6 +31,7 @@ mod player;
 mod shelf;
 pub use shelf::{Album, Playlist, Shelf, Show};
 
+use crate::genius::Genius;
 use crate::genres::{GenreBook, Genres, Who};
 
 const SCOPE: &str = "user-top-read user-read-recently-played user-read-currently-playing playlist-modify-private \
@@ -54,6 +55,7 @@ pub struct Hosts {
     pub musicbrainz: String,
     pub listenbrainz: String,
     pub wikipedia: String,
+    pub genius: String,
     /// MusicBrainz allows one request a second.
     pub musicbrainz_pace: Duration,
 }
@@ -67,6 +69,7 @@ impl Default for Hosts {
             musicbrainz: "https://musicbrainz.org/ws/2".into(),
             listenbrainz: "https://labs.api.listenbrainz.org".into(),
             wikipedia: "https://en.wikipedia.org/api/rest_v1/page/summary".into(),
+            genius: "https://api.genius.com".into(),
             musicbrainz_pace: Duration::from_millis(1100),
         }
     }
@@ -81,6 +84,9 @@ pub trait Vault: Send + Sync {
     /// not a secret, so it outlives a disconnect.
     fn client(&self) -> Option<String>;
     fn keep_client(&self, id: &str);
+    /// The listener's own Genius token. It has nothing to do with Spotify, so it has its own Remove.
+    fn genius(&self) -> Option<String>;
+    fn keep_genius(&self, token: Option<&str>) -> Result<(), String>;
 }
 
 /// Named after the app's identifier, so a test build has a sign-in of its own.
@@ -93,6 +99,9 @@ impl Keychain {
     /// The same for every build of Canopy.
     fn shared() -> Option<keyring::Entry> {
         keyring::Entry::new("nexis-canopy", "client-id").ok()
+    }
+    fn genius_entry() -> Result<keyring::Entry, String> {
+        keyring::Entry::new("nexis-canopy", "genius").map_err(Self::explain)
     }
     fn explain(e: keyring::Error) -> String {
         format!("Your system's keychain did not answer: {e}")
@@ -123,6 +132,16 @@ impl Vault for Keychain {
     fn keep_client(&self, id: &str) {
         // losing it only means typing it once more
         let _ = Self::shared().map(|e| e.set_secret(id.as_bytes()));
+    }
+    fn genius(&self) -> Option<String> {
+        String::from_utf8(Self::genius_entry().ok()?.get_secret().ok()?).ok()
+    }
+    fn keep_genius(&self, token: Option<&str>) -> Result<(), String> {
+        let entry = Self::genius_entry()?;
+        match token.map_or_else(|| entry.delete_credential(), |t| entry.set_secret(t.as_bytes())) {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(Self::explain(e)),
+        }
     }
 }
 
@@ -473,8 +492,28 @@ impl Spotify {
         let (account, names) = self.artists_of(range)?;
         let all = ids(&names);
         let who: Vec<Who> = names.iter().map(|a| Who { id: a.id.clone(), name: a.name.clone() }).collect();
-        let found = self.genres.step(&self.http, &self.hosts, &who, &|id| self.partners(id), &|| self.still(account))?;
+        let found = self.genres.step(&self.http, &self.hosts, &who, &|id| self.partners(id), self.vault.genius().as_deref(), &|| self.still(account))?;
         Ok(GenreStep { genres: found, waiting: self.genres.waiting(&all) })
+    }
+
+    pub fn has_genius(&self) -> bool {
+        self.vault.genius().is_some()
+    }
+
+    /// Try a Genius token and keep it, or forget the one there is.
+    pub fn set_genius(&self, token: Option<&str>) -> Result<(), String> {
+        let token = token.map(str::trim);
+        if let Some(token) = token {
+            if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+                return Err("That is not a Genius token.".into());
+            }
+            Genius { http: &self.http, host: &self.hosts.genius, token }.check()?;
+        }
+        self.vault.keep_genius(token)?;
+        if token.is_some() {
+            self.genres.retry_with_genius();
+        }
+        Ok(())
     }
 
     /// Everybody credited on an artist's singles and on the releases they appear

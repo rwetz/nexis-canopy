@@ -5,6 +5,7 @@
 // ╚══════════════════════════════════════╝
 
 mod commands;
+mod genius;
 mod genres;
 mod sound;
 mod spotify;
@@ -57,6 +58,8 @@ pub fn run() {
             commands::disconnect,
             commands::load_library,
             commands::more_genres,
+            commands::has_genius,
+            commands::set_genius,
             commands::load_tracks,
             commands::now_playing,
             commands::last_played,
